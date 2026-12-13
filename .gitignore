@@ -1,0 +1,49 @@
+# Data and outputs: never commit
+data/
+sample/
+data_stream/
+test_out/
+*.parquet
+*.duckdb
+*.duckdb.wal
+*.jsonl
+*.csv
+probe2.json
+rpc_gap.json
+footers_*.json
+summary.json
+
+# Spark, Hadoop, Kafka and Elasticsearch local state
+checkpoints/
+spark-warehouse/
+metastore_db/
+derby.log
+volumes/
+
+# Secrets
+.env
+*.pem
+*.key
+
+# Python and tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+*.log
+.idea/
+.vscode/
+.DS_Store
+
+# LaTeX build files
+report/**/*.aux
+report/**/*.bbl
+report/**/*.blg
+report/**/*.fdb_latexmk
+report/**/*.fls
+report/**/*.out
+report/**/*.synctex.gz
+report/**/*.toc
+report/**/*.nav
+report/**/*.snm

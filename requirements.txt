@@ -1,0 +1,11 @@
+pyspark==4.3.0            # must match the Spark version of the cluster
+duckdb>=1.1
+pyarrow>=15
+pandas>=2.2
+numpy>=1.26
+scikit-learn>=1.4
+huggingface_hub>=0.34     # provides the `hf` command
+websockets>=12
+aiohttp>=3.9
+aiokafka>=0.10
+elasticsearch>=8,<9
