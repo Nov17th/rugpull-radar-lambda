@@ -1,0 +1,21 @@
+\subsection*{TV4: Speed-Layer Foundation Progress}
+
+The initial speed-layer job now consumes token-creation, trade and graduation
+events from Kafka and normalizes the collector payloads using Spark SQL.
+Checkpointed ingestion is paired with partition-local Elasticsearch bulk
+writes. Document identifiers use Kafka topic, partition and offset, preserving
+distinct logs in one transaction while making retries idempotent. Invalid
+messages retain a diagnostic reason rather than silently disappearing.
+
+Five automated tests pass, including file-stream restart, source identities,
+invalid messages and progress reporting. A local Kafka--Spark--Elasticsearch
+smoke check indexed three synthetic events. Replaying the same Kafka positions
+from a fresh checkpoint left three documents, with unchanged identifiers and
+UTC timestamps.
+
+This is a G1 integration check, not checkpoint scoring, a throughput benchmark
+or batch/stream score parity. The current producer supplies payload timestamps
+for trades but only receive times for creates and graduations; the framework
+marks that fallback explicitly. The next phase agrees on producer clock
+semantics and deployment endpoints, then adds per-token event-time state,
+checkpoint scoring and shared batch/model integration.

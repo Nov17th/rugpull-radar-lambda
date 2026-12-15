@@ -57,6 +57,16 @@ See `compose/README.md` for services and ports.
 
 Folders without files yet are added by the first pull request that needs them.
 
+## TV4 Speed-Layer Foundation
+
+The G1 framework consumes the three scoring-event topics and writes normalized
+development observations with checkpoints and stable IDs. File-envelope mode
+supports local tests without Kafka. This is not yet the checkpoint-scoring job.
+See [speed/README.md](speed/README.md) for the contract, smoke commands and tests.
+Recorded checks are in [docs/SPEED_FOUNDATION.md](docs/SPEED_FOUNDATION.md), and
+the December 15 team messages/report note are in
+[docs/handoffs/2026-12-15_tv4_storage.md](docs/handoffs/2026-12-15_tv4_storage.md).
+
 ## Contributing
 
 Work on a branch, open a pull request, and merge after one other member has reviewed it.
