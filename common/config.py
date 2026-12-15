@@ -41,10 +41,13 @@ TEST_UNLOCK = "2026-12-22"
 # Kafka topics; messages are keyed by token address (mint).
 TOPIC_CREATE = "pump.create"
 TOPIC_TRADE = "pump.trade"
+TOPIC_COMPLETE = "pump.complete"   # graduation events
 TOPIC_META = "pump.meta"
+TOPIC_GAPS = "pump.gaps"           # stream disconnections
 
 # Services and storage.
-KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092")
+# Programs on the host use localhost:9094; containers use kafka:9092.
+KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:9094")
 ES_URL = os.environ.get("ES_URL", "http://localhost:9200")
 HDFS_ROOT = os.environ.get("HDFS_ROOT", "hdfs://namenode:8020/rugpull")
 RAW = f"{HDFS_ROOT}/raw"
