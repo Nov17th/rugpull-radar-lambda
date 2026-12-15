@@ -45,7 +45,7 @@ See `compose/README.md` for services and ports.
 
 | Path | Content |
 |---|---|
-| `common/config.py` | Checkpoints, label definition, splits, topics and storage paths |
+| `common/config.py` | Checkpoints, label definition, data gaps, splits, topics and storage paths |
 | `ingest/` | Live stream producer and metadata fetcher; replay producer; Kafka to HDFS |
 | `batch/` | Spark batch jobs: cleaning, labels, reputation, features, batch views, training |
 | `speed/` | Structured Streaming scoring job |
@@ -54,6 +54,7 @@ See `compose/README.md` for services and ports.
 | `bench/` | Scaling and latency experiments |
 | `checks/` | Feasibility checks run before the project started (single machine) |
 | `docs/CONVENTIONS.md` | Shared definitions (labels, checkpoints, splits, metrics) |
+| `docs/DATA_GAPS.md` | Data gaps in the history and how they are handled |
 
 Folders without files yet are added by the first pull request that needs them.
 
