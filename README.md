@@ -36,7 +36,10 @@ python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env             # fill in your own values
+docker compose -f compose/docker-compose.yml up -d
 ```
+
+See `compose/README.md` for services and ports.
 
 ## Layout
 
