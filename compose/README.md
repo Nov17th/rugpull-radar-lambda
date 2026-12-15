@@ -18,3 +18,11 @@ To list them: `docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-serv
 To read a few messages: `docker exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic pump.trade --max-messages 5 --property print.key=true`.
 
 When another machine must reach Kafka, set `KAFKA_EXTERNAL_HOST` to this machine's IP before `up`.
+
+## Pilot stack (`docker-compose.pilot.yml`)
+
+Minimal single-machine stack for the pilot: HDFS 3.4.1 (namenode, datanode, replication 1), Spark 4.3.0
+(master, one worker with 4 cores and 2 GB), Elasticsearch 8.19.8 (single node, 1 GB heap, security off,
+localhost only), Kafka 4.1.0 with `--profile stream` (heap 256-512 MB), and a one-off `spark-submit` driver.
+Every container has a memory limit. Web UIs: HDFS `localhost:9870`, Spark `localhost:8080`, Elasticsearch
+`localhost:9200`. See `batch/README.md` and `speed/README.md`.
