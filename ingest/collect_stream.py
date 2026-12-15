@@ -1,8 +1,9 @@
 """Collect the live Pump.fun stream: token-creation events, buy/sell trades, and metadata fetched as soon as a token is created.
 
 Source: Solana RPC logsSubscribe (public RPC by default; pass --rpc several times to fail over).
-Writes hourly JSONL files under --out (create/, trade/, meta/, gaps.jsonl). With --kafka it also
-sends events to the topics pump.create, pump.trade, pump.meta (requires: pip install aiokafka).
+Writes hourly JSONL files under --out (create/, trade/, complete/, meta/, gaps/). With --kafka it also
+sends events to the topics pump.create, pump.trade, pump.complete, pump.meta and pump.gaps
+(requires: pip install aiokafka).
 
 Metadata: fetched as soon as a token is seen; on failure retried after 1, 5 and 30 minutes through
 3 IPFS gateways (see meta_fetch.py). ipfs.io stopped serving content directly in 2026-12, so ipfs.io
@@ -154,12 +155,14 @@ async def rpc_reader(urls, stop, sink, meta_q, st):
             await asyncio.sleep(min(2 * st["reconnect"], 15))
 
 
-async def meta_worker(stop, sink, meta_q, st, session, check_image):
+async def meta_worker(stream_stop, deadline, sink, meta_q, st, session, check_image):
     pending = []                                   # (due_time, attempt, rec)
-    while time.time() < stop:
+    while time.time() < deadline:
         while not meta_q.empty():
             pending.append(meta_q.get_nowait())
         now = time.time()
+        if now >= stream_stop and not pending:
+            break                                  # stream stopped and no retries left
         due = [x for x in pending if x[0] <= now]
         if not due:
             await asyncio.sleep(0.5)
@@ -196,16 +199,20 @@ async def meta_worker(stop, sink, meta_q, st, session, check_image):
     st["meta_unfinished"] = len(pending) + meta_q.qsize()
 
 
-async def reporter(stop, st, sink, every):
+async def reporter(stop, st, sink, every, grace):
     t0 = time.time()
     while time.time() < stop:
-        await asyncio.sleep(every)
+        await asyncio.sleep(max(0.0, min(every, stop - time.time())))
         sink.flush()
         dt = time.time() - t0
         print(f"[{time.strftime('%H:%M:%S')}] {dt:.0f}s tx/s={st['tx'] / dt:.0f} trade/s={st['trade'] / dt:.1f} "
               f"create={st['create']} complete={st['complete']} meta_ok={st['meta_ok']} meta_fail={st['meta_fail']} "
               f"meta_pending={st.get('meta_pending', 0)} meta_ok_by_try={dict(st['meta_ok_try'])} "
               f"reconnects={st['reconnect']}", flush=True)
+    if st.get("meta_pending", 0) and grace > 0:
+        print(f"[{time.strftime('%H:%M:%S')}] stream stopped; retrying metadata for {st['meta_pending']} token(s) "
+              f"for up to {f'{grace // 60} min' if grace >= 60 else f'{grace} s'}. "
+              "Press Ctrl+C to stop now: events already sent are kept.", flush=True)
 
 
 async def main():
@@ -213,11 +220,12 @@ async def main():
     ap.add_argument("--rpc", action="append", help="wss URL; can be given several times")
     ap.add_argument("--out", default="data_stream")
     ap.add_argument("--seconds", type=int, default=10 ** 9)
-    ap.add_argument("--kafka", help="bootstrap servers, e.g. localhost:9092")
+    ap.add_argument("--kafka", help="bootstrap servers, e.g. localhost:9094")
     ap.add_argument("--check-image", action="store_true")
     ap.add_argument("--report-every", type=int, default=60)
     ap.add_argument("--meta-grace", type=int, default=max(RETRY_AFTER) + 60,
-                    help="after the stream stops, keep retrying metadata for this many seconds")
+                    help="after the stream stops, keep retrying pending metadata for at most this many seconds "
+                         "(0 = stop at once)")
     a = ap.parse_args()
     urls = a.rpc or ["wss://api.mainnet-beta.solana.com"]
     producer = None
@@ -230,16 +238,22 @@ async def main():
     st["meta_ok_try"] = Counter()
     stop = time.time() + a.seconds
     meta_q = asyncio.Queue()
-    async with aiohttp.ClientSession() as session:
-        await asyncio.gather(rpc_reader(urls, stop, sink, meta_q, st),
-                             meta_worker(stop + a.meta_grace, sink, meta_q, st, session, a.check_image),
-                             reporter(stop, st, sink, a.report_every))
-    sink.flush()
-    if producer:
-        await producer.stop()
-    json.dump({k: (dict(v) if isinstance(v, Counter) else v) for k, v in st.items()},
-              open(os.path.join(a.out, "summary.json"), "w"), indent=1)
+    try:
+        async with aiohttp.ClientSession() as session:
+            await asyncio.gather(rpc_reader(urls, stop, sink, meta_q, st),
+                                 meta_worker(stop, stop + a.meta_grace, sink, meta_q, st, session, a.check_image),
+                                 reporter(stop, st, sink, a.report_every, a.meta_grace))
+    finally:                                       # also runs on Ctrl+C
+        sink.flush()
+        if producer:
+            await producer.stop()
+        os.makedirs(a.out, exist_ok=True)
+        json.dump({k: (dict(v) if isinstance(v, Counter) else v) for k, v in st.items()},
+                  open(os.path.join(a.out, "summary.json"), "w"), indent=1)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("stopped by user; files flushed and summary.json written")
