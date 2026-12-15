@@ -9,9 +9,11 @@ Replay of August data (train period only) through Kafka into HDFS and a minimal 
 | Speed layer | `speed/stream_pilot.py`, query 2 | Elasticsearch index `scores` (id `mint:t`) and `/rugpull/speed/scores` |
 | Check | `speed/compare_batch.py` | speed rows vs the same features computed from `clean/trades` |
 
-Features at t = 30 s and 60 s from trades with `offset_s <= t`: `n_trades`, `n_wallets`, `buy_sol`, `sell_sol`,
-`real_sol_now` (last trade by slot, tx_index), `real_sol_max`, `open_t_curve` (curve part of `open_t`;
-graduation is not joined yet). `score` is empty until a model exists. A row is emitted when the event-time
+Features at t = 30 s and 60 s (`batch/core.py` checkpoint_features, shared with the batch layer) from trades
+with `offset_s <= t`: `n_trades`, `n_wallets`, `buy_sol`, `sell_sol`, `real_sol_now` (last trade by slot,
+tx_index, src_file, src_row), `real_sol_max`, and `open_t` = not graduated by created_ts + t (pump.complete) and
+the curve above 1% of its peak. Open rows get `score` from the batch GBT of their checkpoint (`batch/model.py`,
+`models/gbt_<t>` on HDFS); the serving index `tokens` gets `speed.s<t>` and `latest_score` (`serving/es.py`). A row is emitted when the event-time
 watermark (delay 90 s) passes `created_ts + t`; the replay ends with a `__watermark__` event so the last
 tokens are emitted too.
 
@@ -42,3 +44,8 @@ Raw zone: `/rugpull/raw/stream` holds 465,710 rows after both runs = 465,708 rep
 no duplicate (topic, partition, offset). The raw query keeps one checkpoint across runs: in run 2 it first had
 a new checkpoint and wrote nothing (the file sink skipped batch ids its log had already committed); with the
 fixed checkpoint it resumed from its Kafka offsets and wrote the run 2 messages.
+
+Step 1b run (16 Dec 2026), after the shared code, graduation join and scoring: replay of 20 Aug 12:00-14:00 at x60,
+269,660 messages. Speed vs batch (features, open_t, score): 30 s 2,922/2,922 equal (542 closed, 2,380 scored),
+60 s 2,927/2,927 (849 closed, 2,078 scored), largest score difference 0. Kafka -> ES latency p50 10.3 s, p95 13.2 s
+(micro-batch ~4.4 s). Peak RAM of all containers during the stream run 5.4 GiB.

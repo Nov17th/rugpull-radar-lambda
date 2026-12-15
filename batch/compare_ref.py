@@ -1,8 +1,9 @@
-"""Check curated/tokens against the graph repo's pilot tokens.parquet (tokens created 10-27 Aug).
+"""Check the batch label against the graph repo's pilot tokens (pilot_l2_s01, tokens created 10-27 Aug).
 
-The reference (columns mint, label, exclude, exclude_base, n_trades_24h, n_wallets_24h, max_real_sol_24h,
-drained_1h, grad_24h) is put in HDFS at ref/tokens by the pilot runbook. Reports token counts, survival rates
-and per-token agreement of the label and its inputs.
+The reference ends its trade data at REF_COVER_END (last kept token created 1787874507, first token excluded
+for the end of data created 1787874508), so labels are recomputed here from clean/ with the same end: trades
+with ts <= REF_COVER_END, the same gaps, and batch/core.py label_tokens. Every label column is then compared per
+token; differing mints are written to compare/ref_diff and the first ones printed.
 
 spark-submit batch/compare_ref.py
 """
@@ -10,25 +11,40 @@ import os
 
 from pyspark.sql import SparkSession, functions as F
 
+from batch import core
+
 ROOT = os.environ.get("HDFS_ROOT", "hdfs://namenode:8020/rugpull")
-spark = SparkSession.builder.appName("pilot-compare").getOrCreate()
-ref = spark.read.parquet(f"{ROOT}/ref/tokens")
+REF_COVER_END = 1787960907
 lo, hi = 1786320000, 1787875200    # [2026-08-10, 2026-08-28)
-cur = spark.read.parquet(f"{ROOT}/curated/tokens").filter((F.col("created_ts") >= lo) & (F.col("created_ts") < hi))
-ref = ref.filter((F.col("created_ts") >= lo) & (F.col("created_ts") < hi))
-j = cur.alias("c").join(ref.alias("r"), "mint", "full_outer")
-cols = ["label", "n_trades_24h", "n_wallets_24h", "drained_1h", "grad_24h", "exclude_base"]
+spark = SparkSession.builder.appName("pilot-compare").getOrCreate()
+tok = spark.read.parquet(f"{ROOT}/clean/creates").filter((F.col("created_ts") >= lo) & (F.col("created_ts") < hi))
+tr = spark.read.parquet(f"{ROOT}/clean/trades").filter(F.col("ts") <= REF_COVER_END).drop("dt")
+cur = core.label_tokens(tok, spark.read.parquet(f"{ROOT}/clean/graduates"), tr,
+                        spark.read.parquet(f"{ROOT}/clean/gaps"), cover_end=REF_COVER_END)
+ref = spark.read.parquet(f"{ROOT}/ref/tokens").filter((F.col("created_ts") >= lo) & (F.col("created_ts") < hi))
+j = cur.alias("c").join(ref.alias("r"), "mint", "full_outer").cache()
+both = F.col("c.created_ts").isNotNull() & F.col("r.created_ts").isNotNull()
+exact = ["label", "exclude", "exclude_base", "drained_1h", "grad_24h", "grad_5s", "n_trades_24h", "n_wallets_24h",
+         "n_late_trades", "n_late_wallets", "n_trades_1h"]
+num = ["max_real_sol_24h", "peak_1h", "last_1h", "gap1h_min", "gaplate_min"]
+diff = {x: ~F.col(f"c.{x}").eqNullSafe(F.col(f"r.{x}")) for x in exact}
+diff.update({x: F.coalesce(F.abs(F.col(f"c.{x}") - F.col(f"r.{x}")) > 1e-9,
+                           F.col(f"c.{x}").isNull() != F.col(f"r.{x}").isNull()) for x in num})
 aggs = [F.count(F.when(F.col("c.created_ts").isNotNull(), 1)).alias("n_cur"),
-        F.count(F.when(F.col("r.created_ts").isNotNull(), 1)).alias("n_ref"),
-        F.count(F.when(F.col("c.created_ts").isNotNull() & F.col("r.created_ts").isNotNull(), 1)).alias("n_both"),
-        F.avg("c.label").alias("surv_cur_all"), F.avg("r.label").alias("surv_ref_all"),
-        F.avg(F.when(~F.col("c.exclude_base"), F.col("c.label"))).alias("surv_cur_kept"),
-        F.avg(F.when(~F.col("r.exclude_base"), F.col("r.label"))).alias("surv_ref_kept_base"),
-        F.avg(F.when(~F.col("r.exclude"), F.col("r.label"))).alias("surv_ref_kept_full"),
-        F.count(F.when(F.abs(F.col("c.max_real_sol_24h") - F.col("r.max_real_sol_24h")) > 1e-9, 1)).alias("diff_max_real_sol_24h")]
-aggs += [F.count(F.when(~F.col(f"c.{x}").eqNullSafe(F.col(f"r.{x}")) & F.col("c.created_ts").isNotNull()
-                        & F.col("r.created_ts").isNotNull(), 1)).alias(f"diff_{x}") for x in cols]
-r = j.agg(*aggs).first().asDict()
-for k, v in r.items():
+        F.count(F.when(F.col("r.created_ts").isNotNull(), 1)).alias("n_ref"), F.count(F.when(both, 1)).alias("n_both"),
+        F.avg(F.when(~F.col("c.exclude"), F.col("c.label"))).alias("surv_cur_kept"),
+        F.avg(F.when(~F.col("r.exclude"), F.col("r.label"))).alias("surv_ref_kept"),
+        F.sum(F.col("c.exclude").cast("int")).alias("exclude_cur"), F.sum(F.col("r.exclude").cast("int")).alias("exclude_ref")]
+aggs += [F.count(F.when(both & d, 1)).alias(f"diff_{x}") for x, d in diff.items()]
+for k, v in j.agg(*aggs).first().asDict().items():
     print(f"COMPARE {k}: {v:,.6f}" if isinstance(v, float) else f"COMPARE {k}: {v:,}", flush=True)
+any_diff = None
+for d in diff.values():
+    any_diff = d if any_diff is None else (any_diff | d)
+bad = j.filter(both & any_diff).select(
+    "mint", "c.created_ts", *[F.col(f"{s}.{x}").alias(f"{s}_{x}") for x in ("label", "exclude", "drained_1h",
+                                                                          "last_1h", "n_trades_24h") for s in "cr"])
+bad.write.mode("overwrite").parquet(f"{ROOT}/compare/ref_diff")
+print(f"COMPARE differing tokens: {bad.count():,}", flush=True)
+bad.show(10, False)
 spark.stop()

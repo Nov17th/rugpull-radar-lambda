@@ -32,3 +32,19 @@ index 46 s, check 16 s; peak container RAM 5.5 GiB. 82.1 M raw trades, 78.0 M af
 866,741 tokens. Against the graph repo (710,921 tokens created 10-27 Aug): same tokens, survival 4.943% vs
 4.943%, 1 label differs, 72 `drained_1h` differ (ties in trade order within one slot and transaction index),
 629 `exclude_base` differ (the reference cut its data at 28 Aug, so its last-day tokens hit the end of data).
+
+## Step 1b (16 Dec 2026): shared code, tests, model, serving index
+
+Label, trade order, cleaning and checkpoint features live in `batch/core.py`, used by the batch jobs and by the
+speed layer; tests in `tests/` (see `tests/README.md`). `batch/train_score.py` trains one GBT per checkpoint
+(train 15-20 Aug, validation 22-23 Aug, open and not excluded tokens) and writes `curated/scores`.
+
+| Step | Time | Result |
+|---|---|---|
+| clean | 692 s | 82,146,407 -> 77,950,308 trades; every trade keeps src_file/src_row |
+| curated | 516 s | 866,741 tokens; exclude_base 9,662, exclude 69,602 (gap rules); survival among kept 4.03% |
+| train + batch scores | 285 s | val PR-AUC 0.318 at 30 s (base 6.3%), 0.381 at 60 s (base 7.0%); 6 speed features only |
+| index_es | 77 s | serving index `tokens`, 866,741 documents |
+| compare_ref | 240 s | 710,921 tokens: 0 differences in label, exclude, exclude_base, drained_1h, last_1h, gaps and counts |
+
+Peak RAM of all containers during the batch steps: 5.7 GiB.

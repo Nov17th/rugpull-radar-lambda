@@ -2,13 +2,13 @@
 
 1. Kafka -> HDFS raw (3f): pump.create, pump.trade, pump.complete as they arrive, written to
    raw/stream/<topic>/ as parquet partitioned by event hour (UTC); checkpoints on HDFS.
-2. Speed layer (3g): per token and checkpoint t in (30, 60), the trades with offset_s <= t give
-   n_trades, n_wallets, buy_sol, sell_sol, real_sol_now (last trade by slot, tx_index), real_sol_max and
-   open_t_curve = (real_sol_max = 0 or real_sol_now > 1% of real_sol_max). A token's row for checkpoint t is
-   emitted once the event-time watermark passes created_ts + t (watermark delay 90 s, larger than the
-   largest checkpoint, so no trade of an open group can arrive late when the replay is in time order).
-   Rows go to Elasticsearch index `scores` (id = mint:t) and to HDFS speed/scores (audit copy).
-   No model yet: `score` is left empty. Graduation is not joined, so open_t here is the curve condition only.
+2. Speed layer (3g): batch/core.py checkpoint_features on trades and graduations (pump.complete) for
+   t in (30, 60): n_trades, n_wallets, buy_sol, sell_sol, real_sol_now (last trade by slot, tx_index, source
+   file, source row), real_sol_max and open_t (not graduated by created_ts + t and the curve above 1% of its
+   peak). A row is emitted once the event-time watermark passes created_ts + t (delay 90 s).
+   Open rows are scored by the batch GBT of their checkpoint (batch/model.py, models/gbt_<t> on HDFS, loaded at
+   start). Rows go to the serving index `tokens` (speed part, serving/es.py), to the audit index `scores`
+   (id = mint:t, for latency) and to HDFS speed/scores.
 
 spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.3.0 --conf spark.sql.shuffle.partitions=4 \
     speed/stream_pilot.py [--minutes N]
@@ -22,6 +22,9 @@ import urllib.request
 
 from pyspark.sql import SparkSession, functions as F, types as T
 
+from batch import core, model
+from serving import es as es_mod
+
 ROOT = os.environ.get("HDFS_ROOT", "hdfs://namenode:8020/rugpull")
 ES = os.environ.get("ES_URL", "http://elasticsearch:9200")
 BOOT = os.environ.get("KAFKA_BOOTSTRAP", "kafka:9092")
@@ -30,21 +33,16 @@ RUN = os.environ.get("STREAM_RUN", "")  # speed checkpoint suffix (new shuffle p
 # output path would restart batch ids that the file sink log has already committed, so it would write nothing.
 CPS = (30, 60)
 SENTINEL = "__watermark__"   # end-of-replay event that moves the watermark past the last tokens
-TRADE = T.StructType([T.StructField(n, t) for n, t in [
+EVENT = T.StructType([T.StructField(n, t) for n, t in [
     ("mint", T.StringType()), ("wallet", T.StringType()), ("slot", T.LongType()), ("tx_index", T.LongType()),
     ("is_buy", T.BooleanType()), ("sol", T.DoubleType()), ("ts", T.LongType()), ("offset_s", T.LongType()),
-    ("real_sol", T.DoubleType()), ("sent_ms", T.LongType())]])
+    ("real_sol", T.DoubleType()), ("src_file", T.StringType()), ("src_row", T.LongType()),
+    ("created_ts", T.LongType()), ("graduated_ts", T.LongType()), ("sent_ms", T.LongType())]])
 SCORES_MAPPING = {"settings": {"number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": "1s"},
-                  "mappings": {"properties": {
-                      "mint": {"type": "keyword"}, "checkpoint": {"type": "short"},
-                      "created_ts": {"type": "date", "format": "epoch_second"},
-                      "due_ts": {"type": "date", "format": "epoch_second"},
-                      "n_trades": {"type": "integer"}, "n_wallets": {"type": "integer"},
-                      "buy_sol": {"type": "double"}, "sell_sol": {"type": "double"},
-                      "real_sol_now": {"type": "double"}, "real_sol_max": {"type": "double"},
-                      "open_t_curve": {"type": "byte"}, "score": {"type": "float"},
-                      "last_sent_ms": {"type": "date", "format": "epoch_millis"},
-                      "processed_ms": {"type": "date", "format": "epoch_millis"}}}}
+                  "mappings": {"properties": {**es_mod.SPEED_FIELDS, "mint": {"type": "keyword"},
+                                              "created_ts": {"type": "date", "format": "epoch_second"},
+                                              "last_sent_ms": {"type": "date", "format": "epoch_millis"}}}}
+MODELS = {}
 
 
 def es(method, path, body=None, ctype="application/json"):
@@ -55,30 +53,34 @@ def es(method, path, body=None, ctype="application/json"):
 
 
 def to_es(df, batch_id):
-    df = df.filter(F.col("mint") != SENTINEL)
+    df = model.score(MODELS, df.filter(F.col("mint") != SENTINEL)).cache()
     rows = df.collect()
     if not rows:
+        df.unpersist()
         return
     now = int(time.time() * 1000)
+    docs = [dict(r.asDict(), processed_ms=now) for r in rows]
     lines = []
-    for r in rows:
-        d = r.asDict()
-        d["processed_ms"] = now
+    for d in docs:
         lines += [json.dumps({"index": {"_id": f"{d['mint']}:{d['checkpoint']}"}}), json.dumps(d)]
     res = es("POST", "/scores/_bulk", ("\n".join(lines) + "\n").encode(), "application/x-ndjson")
     if res.get("errors"):
         raise RuntimeError(str([i for i in res["items"] if "error" in i["index"]][:3]))
+    es_mod.bulk(ES, "tokens", es_mod.speed_actions(docs))
     df.withColumn("processed_ms", F.lit(now)).write.mode("append").parquet(f"{ROOT}/speed/scores")
+    df.unpersist()
 
 
 def main() -> None:
     minutes = float(sys.argv[sys.argv.index("--minutes") + 1]) if "--minutes" in sys.argv else None
     spark = SparkSession.builder.appName("pilot-stream").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
-    try:
-        es("HEAD", "/scores")
-    except urllib.error.HTTPError:
-        es("PUT", "/scores", SCORES_MAPPING)
+    for idx, mapping in (("scores", SCORES_MAPPING), ("tokens", es_mod.TOKENS_MAPPING)):
+        try:
+            es("HEAD", f"/{idx}")
+        except urllib.error.HTTPError:
+            es("PUT", f"/{idx}", mapping)
+    MODELS.update({t: model.load(spark, f"{ROOT}/models/gbt_{t}") for t in CPS})
 
     src = (spark.readStream.format("kafka").option("kafka.bootstrap.servers", BOOT)
            .option("subscribe", "pump.create,pump.trade,pump.complete").option("startingOffsets", "latest")
@@ -96,24 +98,11 @@ def main() -> None:
              .trigger(processingTime="10 seconds").start())
 
     # 2. Speed layer
-    tr = (src.filter(F.col("topic") == "pump.trade")
-          .select(F.from_json(F.col("value").cast("string"), TRADE).alias("t")).select("t.*")
-          .withColumn("created_ts", F.col("ts") - F.col("offset_s"))
-          .withColumn("checkpoint", F.explode(F.array(*[F.lit(c) for c in CPS])))
-          .filter(F.col("offset_s") <= F.col("checkpoint"))
-          .withColumn("due", F.timestamp_seconds(F.col("created_ts") + F.col("checkpoint")))
-          .withWatermark("due", "90 seconds"))
-    order = F.struct("slot", F.coalesce("tx_index", F.lit(2147483647)).alias("txi"), "ts", "wallet", "real_sol")
-    feats = (tr.groupBy("mint", "checkpoint", "due", "created_ts").agg(
-        F.count("*").alias("n_trades"), F.collect_set("wallet").alias("wallets"),
-        F.sum(F.when(F.col("is_buy"), F.col("sol")).otherwise(0.0)).alias("buy_sol"),
-        F.sum(F.when(~F.col("is_buy"), F.col("sol")).otherwise(0.0)).alias("sell_sol"),
-        F.max(order).alias("last"), F.max("real_sol").alias("real_sol_max"), F.max("sent_ms").alias("last_sent_ms"))
-        .select("mint", "checkpoint", "created_ts", F.unix_timestamp("due").alias("due_ts"), "n_trades",
-                F.size("wallets").alias("n_wallets"), "buy_sol", "sell_sol",
-                F.col("last.real_sol").alias("real_sol_now"), "real_sol_max",
-                ((F.col("real_sol_max") == 0) | (F.col("last.real_sol") > 0.01 * F.col("real_sol_max"))).cast("int")
-                .alias("open_t_curve"), F.lit(None).cast("float").alias("score"), "last_sent_ms"))
+    ev = (src.filter(F.col("topic").isin("pump.trade", "pump.complete"))
+          .select(F.when(F.col("topic") == "pump.trade", "trade").otherwise("complete").alias("kind"),
+                  F.from_json(F.col("value").cast("string"), EVENT).alias("e")).select("kind", "e.*")
+          .withColumn("created_ts", F.coalesce("created_ts", F.col("ts") - F.col("offset_s"))))
+    feats = core.checkpoint_features(ev, CPS, watermark="90 seconds")
     q_speed = (feats.writeStream.outputMode("append").foreachBatch(to_es)
                .option("checkpointLocation", f"{ROOT}/checkpoints/speed_scores{RUN}")
                .trigger(processingTime="2 seconds").start())

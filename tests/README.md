@@ -1,0 +1,28 @@
+# Tests
+
+Unit tests run in the Spark image with a local Spark (`local[2]`, 768 MB driver), no cluster and no extra package:
+
+```bash
+bash tests/run_tests.sh                    # all tests (unittest discovery)
+bash tests/run_tests.sh tests.test_order   # one module
+```
+
+`test_serving` needs Elasticsearch on the compose network (`docker compose -f compose/docker-compose.pilot.yml up -d
+elasticsearch`) and is skipped otherwise; it uses a temporary index and deletes it.
+
+| Module | Checks | Cases that make the check meaningful |
+|---|---|---|
+| `test_order` | trade order (slot, tx_index NULL last, src_file, src_row) and de-duplication | two trades with the same (slot, tx_index) in different rows; NULL tx_index; one trade in two files with different ts/real_sol; the September tail file that carries other files' positions; an int32 tx_index file |
+| `test_labels` | label, drain, late activity, 0.1 SOL floor, grad_24h, exclusion, creator history | drain at exactly 1%; a trade at exactly 3600 s; 4 late trades; late trades of the creator; peak 0.09 SOL; graduation at 5 s; window ending 1 s after the data; gaps of 299 s, 300 s, 59 min, 2 x 30 min and a create gap; one creator with 7 tokens (outside 5 days, excluded, outcome not yet known, same second) |
+| `test_speed` | checkpoint features, open_t, streaming = static | trades at exactly t and t + 1; a later trade must not change t; graduation at 20, 30 and 45 s; curve at 1%; a trade arriving late within the watermark |
+| `test_model` | GBT saved and loaded, stream score = batch score (<= 1e-6) | closed tokens unscored; scores differ between tokens and between checkpoint models; survivors score higher |
+| `test_serving` | one document per mint with batch and stream parts | stream write before the batch document; batch rewrite after the stream; a late lower checkpoint |
+
+`tests/mutation_check.py` injects one bug at a time (30 bugs) and confirms a test fails; it modifies and restores files
+in place, so do not edit while it runs:
+
+```bash
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app --entrypoint bash --network compose_default \
+  -e PYTHONPATH=/app:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip -e PYSPARK_PYTHON=python3 \
+  apache/spark:4.3.0-python3 -c "python3 tests/mutation_check.py"     # or: ... mutation_check.py 1 5 27
+```
