@@ -72,3 +72,10 @@ difference 0; 12 and 26 rows of tokens created in the last 30 / 60 s before 14:0
 trades are outside the replayed window). Kafka -> ES latency p50 17.7 s, p95 22.9 s (two stateful operators,
 the join and the checkpoint aggregation: the watermark reaches the aggregation one micro-batch later than in
 step 1b). Peak RAM of all containers 5.6 GiB.
+
+Same window replayed from the original HF files (dataset revision 5e7101aa39db6d16b6f05335d1ec9e0be8d03bc4,
+create/trade/graduate files of 10 Aug - 1 Sep, sizes and SHA-256 checked against the dataset listing): 3,277
+creates, 274,319 trades, 63 graduations, sink errors 0. The 18,495 trades more than the synthetic input are trades
+of tokens outside the pilot table (13,076 with no create in 10-27 Aug, 5,364 of tokens created more than 24 h
+before the window, 55 others); the speed layer drops them. Speed vs batch: 30 s 2,910/2,910 equal, 60 s
+2,901/2,901, largest score difference 0, cut_at_end 12 / 26. Latency p50 23.3 s, p95 28.6 s. Peak RAM 5.8 GiB.
