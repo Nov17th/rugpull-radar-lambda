@@ -123,14 +123,17 @@ def label_tokens(tok: DataFrame, grad: DataFrame, tr: DataFrame, gaps: DataFrame
     return c
 
 
-def checkpoint_features(ev: DataFrame, checkpoints=(30, 60), watermark: str | None = None) -> DataFrame:
+def checkpoint_features(ev: DataFrame, checkpoints=(30, 60), watermark: str | None = None,
+                        time_col: str | None = None) -> DataFrame:
     """Features at each checkpoint t from trade events with offset_s <= t.
 
     ev: kind ('trade' or 'complete'), mint, created_ts, ts, offset_s, wallet, is_buy, sol, real_sol, slot, tx_index,
     src_file, src_row, sent_ms. A 'complete' event (graduation, offset_s = graduated_ts - created_ts) with
     offset_s <= t closes the token at t: open_t = not graduated by created_ts + t and the curve holds more than
     cfg.OPEN_MIN_FRAC of its peak. Rows need at least one trade by t.
-    Works on a static or a streaming DataFrame (watermark on the due time created_ts + t)."""
+    Works on a static or a streaming DataFrame: watermark on the due time created_ts + t, or, after a stream-stream
+    join that already set watermarks (speed/events.py), time_col = the join's creation-time column (rows are then
+    emitted once the watermark passes the creation time; the watermark delay must exceed the largest checkpoint)."""
     trade = F.col("kind") == "trade"
     x = (ev.filter(F.col("kind").isin("trade", "complete"))
          .withColumn("checkpoint", F.explode(F.array(*[F.lit(c) for c in checkpoints])))
@@ -138,7 +141,8 @@ def checkpoint_features(ev: DataFrame, checkpoints=(30, 60), watermark: str | No
          .withColumn("due", F.timestamp_seconds(F.col("created_ts") + F.col("checkpoint"))))
     if watermark:
         x = x.withWatermark("due", watermark)
-    g = x.groupBy("mint", "checkpoint", "due", "created_ts").agg(
+    keys = ["mint", "checkpoint", "due", "created_ts"] + ([time_col] if time_col else [])
+    g = x.groupBy(*keys).agg(
         F.count(F.when(trade, 1)).alias("n_trades"), F.collect_set(F.when(trade, F.col("wallet"))).alias("wallets"),
         F.sum(F.when(trade & F.col("is_buy"), F.col("sol")).otherwise(0.0)).alias("buy_sol"),
         F.sum(F.when(trade & ~F.col("is_buy"), F.col("sol")).otherwise(0.0)).alias("sell_sol"),

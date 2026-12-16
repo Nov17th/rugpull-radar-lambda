@@ -1,17 +1,20 @@
-"""Prepare the pilot input on the host (pilot only, tokens created 10-31 Aug 2026).
+"""Prepare the pilot input on the host (development days only: tokens created 10-27 Aug 2026).
 
-Copies whole trade files fetched in August, and writes filtered copies of the inputs that also hold
-later days, so nothing from 11 Sep onwards (locked test period) reaches HDFS or Elasticsearch:
-  creates_aug.parquet    creates with created_ts in [10 Aug, 1 Sep)
+Inputs come from the graph repo's processed data (tv3-data):
+  --src    data/processed with creates.parquet, graduates.parquet, data_gaps.csv and a trade folder whose files
+           keep their HF source names and carry hf_row (row in the HF source file, the last key of the trade order)
+  --trades name of that trade folder under --src (default trades_t4)
+  --quote  parquet with mint, c_vsol = virtual_sol_reserves at creation (lamports), for the quote exclusion
+Writes to --out (default data/pilot, ignored by git):
+  creates_aug.parquet    creates with created_ts in [10 Aug, 28 Aug) and their c_vsol (every token must have one)
   graduates_aug.parquet  graduations of those tokens within 24 h of creation
-  trades/trade_202608*   whole August trade files (copied unchanged)
-  trades/trade_tail_*    rows of early-September trade files that belong to 31 Aug tokens (24 h tail), with
-                         src_file/src_row = their source file name and 0-based row (batch/core.py with_source)
-  data_gaps.csv          stream gaps (graph repo data_gaps.csv) that start before 2 Sep
-Every output is checked to hold no timestamp at or after 2 Sep.
+  trades/<HF name>.parquet  the trade files, unchanged (with hf_row)
+  data_gaps.csv          stream gaps that start before 29 Aug
+  ref_tokens.parquet     with --ref: the graph repo's label table for the same tokens, for batch/compare_ref.py
+Every output is checked to hold no timestamp at or after 11 Sep (final test days never reach HDFS or ES).
 
-python batch/prepare_pilot_input.py --src <graph repo>/data/processed --out data/pilot \
-    [--ref <graph repo>/data/processed/pilot_l2_s01/tokens.parquet]
+python batch/prepare_pilot_input.py --src <graph repo>/data/processed --quote <create_cols.parquet> \
+    --out data/pilot [--ref <graph repo>/data/processed/dev/tokens.parquet]
 """
 import argparse
 import shutil
@@ -21,54 +24,56 @@ from pathlib import Path
 import duckdb
 
 ep = lambda d: int(datetime.fromisoformat(d).replace(tzinfo=timezone.utc).timestamp())
-START, END, HARD_END = ep("2026-08-10"), ep("2026-09-01"), ep("2026-09-02")
+START, END, GAPS_END = ep("2026-08-10"), ep("2026-08-28"), ep("2026-08-29")
 LOCK = ep("2026-09-11")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--src", required=True)
+ap.add_argument("--trades", default="trades_t4")
+ap.add_argument("--quote", required=True)
 ap.add_argument("--out", default="data/pilot")
-ap.add_argument("--ref", help="graph repo tokens.parquet (pilot_l2_s01) for batch/compare_ref.py; 10-27 Aug only")
+ap.add_argument("--ref", help="graph repo label table (tokens.parquet) for batch/compare_ref.py")
 a = ap.parse_args()
 src, out = Path(a.src), Path(a.out)
-(out / "trades").mkdir(parents=True, exist_ok=True)
+q = lambda p: Path(p).as_posix()
+if (out / "trades").exists():
+    shutil.rmtree(out / "trades")
+(out / "trades").mkdir(parents=True)
 con = duckdb.connect()
 con.execute("SET TimeZone='UTC'")
 
-q = lambda p: p.as_posix()
-con.execute(f"COPY (SELECT * FROM '{q(src / 'creates.parquet')}' WHERE created_ts >= {START} AND created_ts < {END}) "
-            f"TO '{q(out / 'creates_aug.parquet')}' (FORMAT parquet)")
+con.execute(f"""COPY (SELECT c.*, z.c_vsol FROM '{q(src / 'creates.parquet')}' c LEFT JOIN '{q(a.quote)}' z USING (mint)
+                     WHERE c.created_ts >= {START} AND c.created_ts < {END})
+                TO '{q(out / 'creates_aug.parquet')}' (FORMAT parquet)""")
+n_null = con.execute(f"SELECT count(*) FROM '{q(out / 'creates_aug.parquet')}' WHERE c_vsol IS NULL").fetchone()[0]
+assert n_null == 0, f"{n_null} tokens without c_vsol in {a.quote}"
 con.execute(f"""COPY (SELECT g.* FROM '{q(src / 'graduates.parquet')}' g JOIN '{q(out / 'creates_aug.parquet')}' c
                      USING (mint) WHERE g.graduated_ts < c.created_ts + 86400 + 1)
                 TO '{q(out / 'graduates_aug.parquet')}' (FORMAT parquet)""")
-aug = sorted((src / "trades").glob("trade_202608*.parquet"))
-for f in aug:
-    dst = out / "trades" / f.name
-    if not dst.exists() or dst.stat().st_size != f.stat().st_size:
-        shutil.copy2(f, dst)
-sep = [q(f) for f in sorted((src / "trades").glob("trade_202609*.parquet"))]
-tail = out / "trades" / "trade_tail_20260901.parquet"
-con.execute(f"""COPY (SELECT t.* EXCLUDE (filename, file_row_number), parse_filename(t.filename, true) AS src_file,
-                            t.file_row_number::BIGINT AS src_row
-                     FROM read_parquet({sep}, filename=true, file_row_number=true) t
-                     SEMI JOIN (SELECT mint FROM '{q(out / 'creates_aug.parquet')}' WHERE created_ts >= {ep('2026-08-31')}) USING (mint)
-                     WHERE t.ts < {HARD_END})
-                TO '{q(tail)}' (FORMAT parquet)""")
-
-con.execute(f"""COPY (SELECT * FROM read_csv_auto('{q(src / 'data_gaps.csv')}') WHERE gap_start < {HARD_END})
+files = sorted((src / a.trades).glob("trade_*.parquet"))
+for f in files:
+    shutil.copy2(f, out / "trades" / f.name)
+con.execute(f"""COPY (SELECT * FROM read_csv_auto('{q(src / 'data_gaps.csv')}') WHERE gap_start < {GAPS_END})
                 TO '{q(out / 'data_gaps.csv')}' (HEADER)""")
-n, hi = con.execute(f"SELECT count(*), max(gap_end) FROM read_csv_auto('{q(out / 'data_gaps.csv')}')").fetchone()
-assert hi < LOCK, ("data_gaps.csv", hi)
-print(f"data_gaps.csv: {n} gaps, last ends {datetime.fromtimestamp(hi, timezone.utc):%Y-%m-%d %H:%M} UTC")
+
 for name, col in [("creates_aug.parquet", "created_ts"), ("graduates_aug.parquet", "graduated_ts"),
-                  ("trades/*.parquet", "ts")]:
+                  ("trades/*.parquet", "ts"), ("data_gaps.csv", "gap_end")]:
     n, lo, hi = con.execute(f"SELECT count(*), min({col}), max({col}) FROM '{q(out / name)}'").fetchone()
     assert hi < LOCK, (name, hi)
     print(f"{name}: {n:,} rows, {datetime.fromtimestamp(lo, timezone.utc):%Y-%m-%d %H:%M} .. "
           f"{datetime.fromtimestamp(hi, timezone.utc):%Y-%m-%d %H:%M} UTC")
+n_hf = con.execute(f"SELECT count(*) FROM '{q(out / 'trades/*.parquet')}' WHERE hf_row IS NULL").fetchone()[0]
+assert n_hf == 0, f"{n_hf} trades without hf_row"
+print("non-SOL tokens (c_vsol != 30 SOL):",
+      con.execute(f"SELECT count(*) FROM '{q(out / 'creates_aug.parquet')}' WHERE c_vsol <> 30000000000").fetchone()[0])
 if a.ref:
-    con.execute(f"""COPY (SELECT mint, created_ts, label, exclude, exclude_base, grad_24h, grad_5s, drained_1h,
-                         n_trades_24h, n_wallets_24h, n_late_trades, n_late_wallets, n_trades_1h, max_real_sol_24h,
-                         peak_1h, last_1h, gap1h_min, gaplate_min FROM '{Path(a.ref).as_posix()}'
-                         WHERE created_ts >= {START} AND created_ts < {ep('2026-08-28')})
+    con.execute(f"""COPY (SELECT r.mint, r.created_ts, r.label, r.exclude, r.grad_24h, r.grad_5s, r.drained_1h,
+                         r.n_trades_24h, r.n_wallets_24h, r.n_late_trades, r.n_late_wallets, r.n_trades_1h,
+                         r.max_real_sol_24h, r.peak_1h, r.last_1h, r.gap1h_min, r.gaplate_min,
+                         c.c_vsol <> 30000000000 AS quote_excluded,
+                         r.exclude OR c.c_vsol <> 30000000000 AS exclude_a1
+                         FROM '{q(a.ref)}' r JOIN '{q(out / 'creates_aug.parquet')}' c USING (mint))
                     TO '{q(out / 'ref_tokens.parquet')}' (FORMAT parquet)""")
-print(f"{len(aug)} August trade files copied; tail file {tail.name}")
+    print("ref_tokens:", con.execute(f"SELECT count(*), sum(exclude::INT), sum(exclude_a1::INT) "
+                                     f"FROM '{q(out / 'ref_tokens.parquet')}'").fetchone())
+print(f"{len(files)} trade files copied from {a.trades}")

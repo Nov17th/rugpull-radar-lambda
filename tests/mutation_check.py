@@ -99,6 +99,13 @@ M = [  # (description, file, old, new, test module)
     ("null c_vsol read as 0 instead of stopping", "batch/core.py",
      'n_null = tok.filter(F.col("c_vsol").isNull()).count()',
      'n_null = 0\n    tok = tok.na.fill(0, ["c_vsol"])', "tests.test_tv3_rules"),
+    ("stream: ties not in Kafka offset order", "speed/events.py",
+     'F.col("offset").alias("src_row"))', '(-F.col("offset")).alias("src_row"))', "tests.test_stream_events"),
+    ("stream: trades after the last checkpoint kept by the join", "speed/events.py",
+     'F.expr(f"INTERVAL {MAX_OFFSET_S} SECONDS")', 'F.expr("INTERVAL 30 SECONDS")', "tests.test_stream_events"),
+    ("stream: graduation records read as trades", "speed/events.py",
+     'F.when(F.col("topic") == "pump.trade", "trade").otherwise("complete")', 'F.lit("trade")',
+     "tests.test_stream_events"),
 ]
 only = sys.argv[1:]
 rows = []

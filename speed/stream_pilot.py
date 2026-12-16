@@ -23,6 +23,7 @@ import urllib.request
 from pyspark.sql import SparkSession, functions as F, types as T
 
 from batch import core, model
+from speed import events
 from serving import es as es_mod
 
 ROOT = os.environ.get("HDFS_ROOT", "hdfs://namenode:8020/rugpull")
@@ -32,12 +33,7 @@ RUN = os.environ.get("STREAM_RUN", "")  # speed checkpoint suffix (new shuffle p
 # The raw query always keeps one checkpoint: it resumes from its Kafka offsets, and a new checkpoint on the same
 # output path would restart batch ids that the file sink log has already committed, so it would write nothing.
 CPS = (30, 60)
-SENTINEL = "__watermark__"   # end-of-replay event that moves the watermark past the last tokens
-EVENT = T.StructType([T.StructField(n, t) for n, t in [
-    ("mint", T.StringType()), ("wallet", T.StringType()), ("slot", T.LongType()), ("tx_index", T.LongType()),
-    ("is_buy", T.BooleanType()), ("sol", T.DoubleType()), ("ts", T.LongType()), ("offset_s", T.LongType()),
-    ("real_sol", T.DoubleType()), ("src_file", T.StringType()), ("src_row", T.LongType()),
-    ("created_ts", T.LongType()), ("graduated_ts", T.LongType()), ("sent_ms", T.LongType())]])
+SENTINEL = "__watermark__"   # end-of-replay token (speed/flush_watermark.py) that moves the watermark past the last tokens
 SCORES_MAPPING = {"settings": {"number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": "1s"},
                   "mappings": {"properties": {**es_mod.SPEED_FIELDS, "mint": {"type": "keyword"},
                                               "created_ts": {"type": "date", "format": "epoch_second"},
@@ -83,13 +79,13 @@ def main() -> None:
     MODELS.update({t: model.load(spark, f"{ROOT}/models/gbt_{t}") for t in CPS})
 
     src = (spark.readStream.format("kafka").option("kafka.bootstrap.servers", BOOT)
-           .option("subscribe", "pump.create,pump.trade,pump.complete").option("startingOffsets", "latest")
+           .option("subscribe", "pump.create,pump.trade,pump.complete,pump.gaps").option("startingOffsets", "latest")
            .option("maxOffsetsPerTrigger", 200000).load())
 
     # 1. Kafka -> HDFS raw, by event hour
     raw = (src.select("topic", "partition", "offset", F.col("key").cast("string").alias("mint"),
                       F.col("value").cast("string").alias("json"), F.col("timestamp").alias("kafka_ts"))
-           .withColumn("event_ts", F.coalesce(F.get_json_object("json", "$.ts"),
+           .withColumn("event_ts", F.coalesce(F.get_json_object("json", "$.ts"), F.get_json_object("json", "$.to"),
                                               F.get_json_object("json", "$.created_ts"),
                                               F.get_json_object("json", "$.graduated_ts")).cast("long"))
            .withColumn("hour", F.date_format(F.timestamp_seconds("event_ts"), "yyyy-MM-dd-HH")))
@@ -97,12 +93,10 @@ def main() -> None:
              .option("path", f"{ROOT}/raw/stream").option("checkpointLocation", f"{ROOT}/checkpoints/raw_stream")
              .trigger(processingTime="10 seconds").start())
 
-    # 2. Speed layer
-    ev = (src.filter(F.col("topic").isin("pump.trade", "pump.complete"))
-          .select(F.when(F.col("topic") == "pump.trade", "trade").otherwise("complete").alias("kind"),
-                  F.from_json(F.col("value").cast("string"), EVENT).alias("e")).select("kind", "e.*")
-          .withColumn("created_ts", F.coalesce("created_ts", F.col("ts") - F.col("offset_s"))))
-    feats = core.checkpoint_features(ev, CPS, watermark="90 seconds")
+    # 2. Speed layer: live records (ingest/replay_stream.py format) joined to their create (speed/events.py)
+    kafka = src.select("topic", "partition", "offset", F.col("value").cast("string").alias("value"),
+                       (F.unix_millis("timestamp")).alias("timestamp_ms"))
+    feats = core.checkpoint_features(events.speed_events(kafka, watermark="90 seconds"), CPS, time_col="cr_time")
     q_speed = (feats.writeStream.outputMode("append").foreachBatch(to_es)
                .option("checkpointLocation", f"{ROOT}/checkpoints/speed_scores{RUN}")
                .trigger(processingTime="2 seconds").start())
