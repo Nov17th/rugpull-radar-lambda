@@ -1,6 +1,6 @@
 """Run a long logsSubscribe stream and measure disconnects and gaps.
 
-python3 rpc_gap_probe.py --seconds 1200 --rpc wss://api.mainnet-beta.solana.com
+python checks/rpc_gap_probe.py --seconds 1200 --rpc wss://api.mainnet-beta.solana.com
 """
 import argparse
 import asyncio

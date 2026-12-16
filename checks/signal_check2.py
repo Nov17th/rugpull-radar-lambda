@@ -9,7 +9,7 @@
   Drained = reserves at the end of hour 1 <= 1% of the hour-1 peak.
 - Score at 0/30/60/300 s; evaluate on all tokens and on tokens still open at the checkpoint
   (reserves at the checkpoint > 1% of the peak so far, and not graduated before the checkpoint).
-- Run: python3 signal_check2.py [N] [W]
+- Run: python checks/signal_check2.py [N] [W]
 - The MCC threshold is chosen on out-of-fold predictions within the training set (split by day).
 """
 import sys

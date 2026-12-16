@@ -1,7 +1,5 @@
 # Rugpull Radar Lambda
 
-**Real-time Rug-Pull Detection for New Memecoin Tokens on Solana**
-
 Within the first seconds to five minutes after a new memecoin token is created on Pump.fun
 (Solana), the radar scores whether the token will survive its first 24 hours or be rugged.
 Scores are produced at four checkpoints: creation, 30 s, 1 min and 5 min.
@@ -28,24 +26,25 @@ Data is never committed to this repository.
 
 ## Setup
 
-Requires Python 3.12, Java 17+ (PySpark 4) and Docker. On Windows, use Docker Desktop with WSL2
-and keep the repository inside the WSL file system.
+Requires Python 3.12, Java 17 (PySpark 4) and Docker. On Windows, use Docker Desktop with WSL2
+and keep the repository inside the WSL file system. Conda installs Python and Java together:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+conda create -n rugpull python=3.12 openjdk=17
+conda activate rugpull
 pip install -r requirements.txt
-cp .env.example .env             # fill in your own values
 docker compose -f compose/docker-compose.yml up -d
 ```
 
-See `compose/README.md` for services and ports.
+See `compose/README.md` for services and ports. The defaults work on one machine. Settings that
+differ between machines are environment variables listed in `.env.example`; to change them, copy it
+to `.env`, edit it and load it in each terminal with `set -a; . ./.env; set +a`.
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `common/config.py` | Checkpoints, label definition, splits, topics and storage paths |
+| `common/config.py` | Checkpoints, label definition, data gaps, splits, topics and storage paths |
 | `ingest/` | Live stream producer and metadata fetcher; replay producer; Kafka to HDFS |
 | `batch/` | Spark batch jobs: cleaning, labels, reputation, features, batch views, training |
 | `speed/` | Structured Streaming scoring job |
@@ -54,11 +53,11 @@ See `compose/README.md` for services and ports.
 | `bench/` | Scaling and latency experiments |
 | `checks/` | Feasibility checks run before the project started (single machine) |
 | `docs/CONVENTIONS.md` | Shared definitions (labels, checkpoints, splits, metrics) |
+| `docs/DATA_GAPS.md` | Data gaps in the history and how they are handled |
 
-Folders without files yet are added by the first pull request that needs them.
+The table shows the planned layout; each folder is added when it is first needed.
 
 ## Contributing
 
-Work on a branch, open a pull request, and merge after one other member has reviewed it.
-Do not commit data, credentials or generated outputs. Change shared definitions only by
-pull request, updating `docs/CONVENTIONS.md` and `common/config.py` together.
+Merge into main only after the change has been reviewed and tested. Do not commit data, credentials or
+generated outputs. Change shared definitions in `docs/CONVENTIONS.md` and `common/config.py` together.

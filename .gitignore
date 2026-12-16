@@ -35,15 +35,3 @@ venv/
 .idea/
 .vscode/
 .DS_Store
-
-# LaTeX build files
-report/**/*.aux
-report/**/*.bbl
-report/**/*.blg
-report/**/*.fdb_latexmk
-report/**/*.fls
-report/**/*.out
-report/**/*.synctex.gz
-report/**/*.toc
-report/**/*.nav
-report/**/*.snm
