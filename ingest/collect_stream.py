@@ -108,7 +108,7 @@ PARSERS = {D_CREATE: ("create", parse_create), D_TRADE: ("trade", parse_trade),
 
 
 class Sink:
-    """Write hourly JSONL files and, with a Kafka producer, queue each record for Kafka.
+    """Write hourly JSONL files (unless out is None) and, with a Kafka producer, queue each record for Kafka.
 
     The file is the master copy and is written first. Kafka is fed by a separate task (send_loop), so a slow
     or stopped broker never blocks the stream; records Kafka does not get are counted in sink_err."""
@@ -135,7 +135,8 @@ class Sink:
 
     def put(self, kind, rec):
         line = json.dumps(rec, ensure_ascii=False)
-        self._fh(kind).write(line + "\n")
+        if self.out:
+            self._fh(kind).write(line + "\n")
         if self.queue is not None:
             try:
                 self.queue.put_nowait((kind, line.encode(), rec.get("mint", "").encode()))
@@ -182,8 +183,8 @@ class Sink:
         left = self.queue.qsize()
         if left:
             self.st["sink_err"] += left
-            print(f"[{time.strftime('%H:%M:%S')}] Kafka did not take {left} queued record(s); "
-                  "they are only in the files", flush=True)
+            where = "they are only in the files" if self.out else "they are lost"
+            print(f"[{time.strftime('%H:%M:%S')}] Kafka did not take {left} queued record(s); {where}", flush=True)
         try:
             await asyncio.wait_for(self.producer.stop(), stop_wait)
         except asyncio.TimeoutError:
