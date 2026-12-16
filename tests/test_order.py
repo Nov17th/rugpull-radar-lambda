@@ -20,7 +20,8 @@ def read_raw(d):
 
 
 def tokens(*mints):
-    return spark().createDataFrame([(m, "creator", C) for m in mints], "mint string, creator string, created_ts long")
+    return spark().createDataFrame([(m, "creator", C, 30_000_000_000) for m in mints],
+                                   "mint string, creator string, created_ts long, c_vsol long")
 
 
 NO_GRAD = "mint string, graduated_ts long"

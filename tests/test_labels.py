@@ -55,8 +55,8 @@ class Labels(unittest.TestCase):
             trades += active(m)
         ddl = ("mint string, wallet string, ts long, slot long, tx_index long, offset_s long, is_buy boolean, "
                "sol double, real_sol double, src_file string, src_row long")
-        tok = s.createDataFrame([(m, "creator", c) for m, c in TOK.items()],
-                                "mint string, creator string, created_ts long")
+        tok = s.createDataFrame([(m, "creator", c, 30_000_000_000) for m, c in TOK.items()],
+                                "mint string, creator string, created_ts long, c_vsol long")
         grad = s.createDataFrame([("GRAD", TOK["GRAD"] + 20 * H), ("GRAD5", TOK["GRAD5"] + 5)],
                                  "mint string, graduated_ts long")
         cls.trades, cls.ddl = trades, ddl

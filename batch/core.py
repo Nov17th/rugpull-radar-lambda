@@ -21,19 +21,23 @@ def trade_order() -> Column:
 
 
 def with_source(df: DataFrame) -> DataFrame:
-    """Add src_file (file name without .parquet) and src_row (0-based row in that file) to trades read from parquet.
+    """Add src_file and src_row, the trade's position in the original HF file (graph repo trade_ord).
 
-    A file written by batch/prepare_pilot_input.py from several source files (the September tail) carries the
-    original src_file and src_row as columns (read it with mergeSchema); other files get them from the reader."""
+    src_file = the file name without .parquet (built trade files keep their HF source file's name).
+    src_row = hf_row, the row in the HF source file, when the files carry it; otherwise the row in the file read
+    (0-based, as DuckDB file_row_number). Files that already carry src_file/src_row (the September tail written
+    by batch/prepare_pilot_input.py) keep them."""
     name = F.regexp_replace(F.col("_metadata.file_name"), r"\.parquet$", "")
     row = F.col("_metadata.row_index")
+    if "hf_row" in df.columns:
+        row = F.coalesce("hf_row", row)
     if "src_file" in df.columns:
         name, row = F.coalesce("src_file", name), F.coalesce("src_row", row)
     return df.withColumns({"src_file": name, "src_row": row.cast("long")})
 
 
 RAW_TRADE_DDL = ("mint string, wallet string, ts long, slot long, tx_index long, offset_s long, is_buy boolean, "
-                 "sol double, real_sol double, src_file string, src_row long")
+                 "sol double, real_sol double, hf_row long, src_file string, src_row long")
 
 
 def read_trades(spark, path: str) -> DataFrame:
@@ -69,7 +73,10 @@ def gap_minutes(tok: DataFrame, gaps: DataFrame) -> DataFrame:
 
 def label_tokens(tok: DataFrame, grad: DataFrame, tr: DataFrame, gaps: DataFrame | None = None,
                  cover_end: int | None = None) -> DataFrame:
-    """One row per token of `tok` with the label inputs, label and exclusion."""
+    """One row per token of `tok` (mint, creator, created_ts, c_vsol) with the label inputs, label and exclusion.
+
+    exclude = exclude_base OR quote_excluded (c_vsol != SOL_VIRTUAL_RESERVE_0) OR trade gap rules. Raises
+    ValueError when c_vsol is missing or null for any token."""
     if cover_end is None:
         cover_end = tr.agg(F.max("ts")).first()[0]
     grad = grad.groupBy("mint").agg(F.min("graduated_ts").alias("graduated_ts"))
@@ -88,6 +95,11 @@ def label_tokens(tok: DataFrame, grad: DataFrame, tr: DataFrame, gaps: DataFrame
         F.sum(F.when(F.col("is_buy"), F.col("sol"))).alias("buy_sol_24h"),
         F.sum(F.when(~F.col("is_buy"), F.col("sol"))).alias("sell_sol_24h"),
     ).withColumn("last_1h", F.col("last1h.v")).drop("last1h")
+    if "c_vsol" not in tok.columns:
+        raise ValueError("tokens need c_vsol (virtual_sol_reserves at creation) for the quote exclusion")
+    n_null = tok.filter(F.col("c_vsol").isNull()).count()
+    if n_null:
+        raise ValueError(f"{n_null} tokens have no c_vsol (virtual_sol_reserves at creation); not read as 0")
     if gaps is None:
         gaps = tok.sparkSession.createDataFrame([], "kind string, gap_start long, gap_end long, dur_s long")
     c = (tok.join(grad, "mint", "left").join(agg, "mint", "left").join(gap_minutes(tok, gaps), "mint", "left")
@@ -102,7 +114,8 @@ def label_tokens(tok: DataFrame, grad: DataFrame, tr: DataFrame, gaps: DataFrame
                      & (F.col("n_late_wallets") >= cfg.LATE_MIN_WALLETS) & (F.col("max_real_sol_24h") >= cfg.SURV_MIN_SOL))
          .withColumn("label", (F.col("grad_24h") | (~F.col("drained_1h") & F.col("late_ok"))).cast("int"))
          .withColumn("exclude_base", F.col("grad_5s") | (F.col("created_ts") + cfg.LABEL_HORIZON_S > F.lit(cover_end)))
-         .withColumn("exclude", F.col("exclude_base") | (F.col("gap1h_min") > 0)
+         .withColumn("quote_excluded", F.col("c_vsol") != F.lit(cfg.SOL_VIRTUAL_RESERVE_0))
+         .withColumn("exclude", F.col("exclude_base") | F.col("quote_excluded") | (F.col("gap1h_min") > 0)
                      | (F.col("gaplate_min") >= cfg.GAPLATE_MAX_MIN))
          .withColumn("outcome_ts", F.when(F.col("grad_24h"), F.col("graduated_ts"))
                      .when(F.col("drained_1h"), F.col("created_ts") + cfg.DRAIN_WINDOW_S)

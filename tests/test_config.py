@@ -16,8 +16,8 @@ from tests.sparkutil import spark
 def labels(**patch):
     s = spark()
     with mock.patch.multiple(cfg, **(patch or {"OPEN_MIN_FRAC": cfg.OPEN_MIN_FRAC})):
-        tok = s.createDataFrame([(m, "creator", c) for m, c in TL.TOK.items()],
-                                "mint string, creator string, created_ts long")
+        tok = s.createDataFrame([(m, "creator", c, 30_000_000_000) for m, c in TL.TOK.items()],
+                                "mint string, creator string, created_ts long, c_vsol long")
         out = core.label_tokens(tok, s.createDataFrame([("GRAD", TL.TOK["GRAD"] + 20 * TL.H),
                                                         ("GRAD5", TL.TOK["GRAD5"] + 5)], "mint string, graduated_ts long"),
                                 s.createDataFrame(TL.Labels.trades, TL.Labels.ddl), TL.Labels.gaps_df(s),

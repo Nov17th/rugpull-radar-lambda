@@ -82,6 +82,23 @@ M = [  # (description, file, old, new, test module)
      'yield json.dumps({"index": {"_id": d["mint"]}})\n        yield json.dumps(d)', "tests.test_serving"),
     ("serving: late lower checkpoint replaces latest score", "serving/es.py",
      'params.cp >= ctx._source.latest_checkpoint', 'true', "tests.test_serving"),
+    ("config: survival floor fixed at 0.1 instead of common.config", "batch/core.py",
+     '>= cfg.SURV_MIN_SOL))', '>= 0.1))', "tests.test_config"),
+    ("config: open_t threshold fixed at 0.01", "batch/core.py",
+     '(F.col("last.v") > cfg.OPEN_MIN_FRAC * F.col("real_sol_max"))',
+     '(F.col("last.v") > 0.01 * F.col("real_sol_max"))', "tests.test_config"),
+    ("config: history window fixed at 5 days", "batch/core.py",
+     '>= F.col("created_ts") - cfg.LOOKBACK_S))', '>= F.col("created_ts") - 432000))', "tests.test_config"),
+    ("hf_row ignored: row in the file read is the order key", "batch/core.py",
+     'row = F.coalesce("hf_row", row)', 'pass', "tests.test_tv3_rules"),
+    ("non-SOL tokens not excluded", "batch/core.py",
+     'F.col("exclude_base") | F.col("quote_excluded") |', 'F.col("exclude_base") |', "tests.test_tv3_rules"),
+    ("missing c_vsol column read as SOL", "batch/core.py",
+     'raise ValueError("tokens need c_vsol (virtual_sol_reserves at creation) for the quote exclusion")',
+     'tok = tok.withColumn("c_vsol", F.lit(cfg.SOL_VIRTUAL_RESERVE_0))', "tests.test_tv3_rules"),
+    ("null c_vsol read as 0 instead of stopping", "batch/core.py",
+     'n_null = tok.filter(F.col("c_vsol").isNull()).count()',
+     'n_null = 0\n    tok = tok.na.fill(0, ["c_vsol"])', "tests.test_tv3_rules"),
 ]
 only = sys.argv[1:]
 rows = []
