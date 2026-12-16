@@ -1,7 +1,7 @@
 # Conventions
 
 These definitions are shared by every job. `common/config.py` holds the matching constants.
-Change them only by pull request, updating this file and `common/config.py` together.
+Change them only after the team agrees, updating this file and `common/config.py` together.
 
 | Item | Convention |
 |---|---|

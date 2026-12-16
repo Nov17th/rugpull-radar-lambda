@@ -2,18 +2,15 @@
 
 Decision thresholds: >= 70% keep content features as planned; 30-70% use them only on tokens with
 metadata; < 30% fall back to on-chain name/symbol plus metadata fetched when the token is created.
-Run: python3 meta_check_old.py --n 200
+python checks/meta_check_old.py --n 200
 """
 import argparse
 import asyncio
-import json
-import re
+import sys
 from collections import Counter
+from pathlib import Path
 
 import duckdb
-
-import sys
-from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
 from meta_fetch import fetch_all  # noqa: E402
@@ -31,8 +28,8 @@ WITH c AS (SELECT DISTINCT ON (mint) mint, uri, block_time, strftime(block_time,
 SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY m ORDER BY hash(mint)) r FROM c)
 WHERE r <= {per} + CASE WHEN m = '2026-08' THEN {a.n - 3 * per} ELSE 0 END ORDER BY block_time""").df()
 df["host"] = df["uri"].str.extract(r"^https?://([^/]+)/")[0].fillna("?")
-df["kind"] = df["host"].where(df["host"].isin(["ipfs.io", "pump.mypinata.cloud", "gateway.pinata.cloud"]), "khac")
-df.loc[df["host"].isin(["ipfs.io", "pump.mypinata.cloud", "gateway.pinata.cloud"]), "kind"] = "ipfs"
+IPFS_HOSTS = ["ipfs.io", "pump.mypinata.cloud", "gateway.pinata.cloud"]
+df["kind"] = df["host"].isin(IPFS_HOSTS).map({True: "ipfs", False: "other"})
 
 res = asyncio.run(fetch_all(df["uri"].tolist(), want_json=True))
 df["ok"] = [r["ok"] for r in res]
@@ -48,7 +45,7 @@ img_res = asyncio.run(fetch_all(img_uris, want_json=False)) if img_uris else []
 print(f"token: {len(df)} | metadata fetched: {df.ok.sum()} ({df.ok.mean() * 100:.1f}%)")
 print("by month:", df.groupby(df.block_time.dt.strftime("%Y-%m")).ok.agg(["count", "mean"]).round(3).to_dict("index"))
 print("by host type:", df.groupby("kind").ok.agg(["count", "mean"]).round(3).to_dict("index"))
-print("host goc (top):", df.groupby("host").ok.agg(["count", "mean"]).sort_values("count", ascending=False).head(8).round(2).to_dict("index"))
+print("original host (top):", df.groupby("host").ok.agg(["count", "mean"]).sort_values("count", ascending=False).head(8).round(2).to_dict("index"))
 print("fetched via:", Counter(df.via[df.ok]).most_common())
 print("time (s) median / p90:", df.secs[df.ok].median(), df.secs[df.ok].quantile(0.9))
 ok = df[df.ok]

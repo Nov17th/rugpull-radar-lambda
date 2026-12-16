@@ -1,6 +1,8 @@
 """Longer probe: count new tokens from PumpPortal and from RPC logs, and try fetching metadata.
 
-Writes results to probe2.json. Run: python3 stream_probe2.py --seconds 600
+Writes results to probe2.json.
+
+python checks/stream_probe2.py --seconds 600
 """
 import argparse
 import asyncio
@@ -45,8 +47,8 @@ def parse_create(raw):
     sym, o = borsh_str(p, o)
     uri, o = borsh_str(p, o)
     mint = pk(p[o:o + 32])
-    user = pk(p[o + 64:o + 96])
-    return {"name": name, "symbol": sym, "uri": uri, "mint": mint, "user": user}
+    creator = pk(p[o + 96:o + 128])    # o + 64 is the signer, which can differ from the creator
+    return {"name": name, "symbol": sym, "uri": uri, "mint": mint, "creator": creator}
 
 
 async def portal(stop, st):
@@ -100,7 +102,7 @@ async def rpc(url, stop, st):
                                 st["create_parse_err"] += 1
                                 continue
                             st["rpc_mints"].add(c["mint"])
-                            st["creators"].add(c["user"])
+                            st["creators"].add(c["creator"])
                             if len(st["creates"]) < 40:
                                 st["creates"].append(c)
                         elif raw[:8] == D_COMPLETE:

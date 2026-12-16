@@ -1,8 +1,8 @@
 """Shared configuration: checkpoints, label definition, data gaps, splits, topics and storage paths.
 
-Every job reads its constants from here. Change a value only after the team agrees,
-and update docs/CONVENTIONS.md in the same pull request.
-Hosts and paths come from environment variables (see .env.example), never from code.
+Batch and speed jobs read their constants from here. Change a value only after the team agrees,
+and update docs/CONVENTIONS.md in the same commit.
+Hosts and paths can be overridden with environment variables (see .env.example).
 """
 import os
 

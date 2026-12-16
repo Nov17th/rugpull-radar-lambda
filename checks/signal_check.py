@@ -79,7 +79,7 @@ for c in [0, 30, 60, 300]:
     top = np.argsort(-p_te)[:k]
     # floor rule: survives if the creator has not sold and did not create >= 10 tokens in the past 24 h
     rule = (df["dev_sold"].values == 0) & (df["dev_tok_24h"].values < 10)
-    print(f"c={c:>3}s  PR-AUC={average_precision_score(y[te], p_te):.3f} (goc {y[te].mean():.3f})"
+    print(f"c={c:>3}s  PR-AUC={average_precision_score(y[te], p_te):.3f} (base rate {y[te].mean():.3f})"
           f"  ROC-AUC={roc_auc_score(y[te], p_te):.3f}  MCC={matthews_corrcoef(y[te], p_te >= th):.3f}"
           f"  prec@top1%={y[te][top].mean():.3f}"
           f"  | rule: MCC={matthews_corrcoef(y[te], rule[te]):.3f} prec={y[te][rule[te]].mean():.3f} cover={rule[te].mean():.3f}")
