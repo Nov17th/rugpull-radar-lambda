@@ -5,12 +5,11 @@ functions, so both layers use one definition of trade order, cleaning, labels an
 """
 from pyspark.sql import Column, DataFrame, functions as F
 
-from common.config import (DRAIN_FRAC, DRAIN_WINDOW_S, LABEL_HORIZON_S, LATE_MIN_TRADES, LATE_MIN_WALLETS, LOOKBACK_S,
-                           OPEN_MIN_FRAC, SELF_GRAD_S)
+from common import config as cfg
 
-SURV_MIN_SOL = 0.1          # survival floor on the 24 h peak real SOL (graph repo SURV_MIN_SOL)
-GAP_TRADE_MIN_S = 300       # trade gaps of data_gaps.csv count from 5 min (graph repo src/config.py)
-GAPLATE_MAX_MIN = 60        # exclude when trade gaps cover >= 60 min of hours 1-24
+# Label, gap and history constants are read from common/config.py when a function runs (cfg.NAME), so a
+# changed value there changes every job and test without copies here.
+
 TRADE_KEYS = ["mint", "wallet", "slot", "tx_index", "is_buy", "sol"]
 BIG_TXI = 2147483647
 
@@ -56,10 +55,10 @@ def clean_trades(raw: DataFrame) -> DataFrame:
 
 def gap_minutes(tok: DataFrame, gaps: DataFrame) -> DataFrame:
     """Minutes of trade gaps (>= 5 min) overlapping hour 1 (gap1h_min) and hours 1-24 (gaplate_min) per token."""
-    g = F.broadcast(gaps.filter((F.col("kind") == "trade") & (F.col("dur_s") >= GAP_TRADE_MIN_S))
+    g = F.broadcast(gaps.filter((F.col("kind") == "trade") & (F.col("dur_s") >= cfg.GAP_TRADE_MIN_S))
                     .select(F.col("gap_start").cast("long").alias("gs"), F.col("gap_end").cast("long").alias("ge")))
     out = tok.select("mint", "created_ts")
-    for name, lo, hi in (("gap1h_min", 0, DRAIN_WINDOW_S), ("gaplate_min", DRAIN_WINDOW_S, LABEL_HORIZON_S)):
+    for name, lo, hi in (("gap1h_min", 0, cfg.DRAIN_WINDOW_S), ("gaplate_min", cfg.DRAIN_WINDOW_S, cfg.LABEL_HORIZON_S)):
         a, b = F.col("created_ts") + lo, F.col("created_ts") + hi
         o = (tok.select("mint", "created_ts").join(g, (F.col("gs") < b) & (F.col("ge") > a))
              .groupBy("mint").agg((F.sum(F.greatest(F.lit(0), F.least("ge", b) - F.greatest("gs", a))) / 60.0)
@@ -75,8 +74,8 @@ def label_tokens(tok: DataFrame, grad: DataFrame, tr: DataFrame, gaps: DataFrame
         cover_end = tr.agg(F.max("ts")).first()[0]
     grad = grad.groupBy("mint").agg(F.min("graduated_ts").alias("graduated_ts"))
     t = tr.join(tok.select("mint", "creator"), "mint")
-    in1h = F.col("offset_s").between(0, DRAIN_WINDOW_S)
-    late_other = (F.col("offset_s") > DRAIN_WINDOW_S) & (F.col("wallet") != F.col("creator"))
+    in1h = F.col("offset_s").between(0, cfg.DRAIN_WINDOW_S)
+    late_other = (F.col("offset_s") > cfg.DRAIN_WINDOW_S) & (F.col("wallet") != F.col("creator"))
     agg = t.groupBy("mint").agg(
         F.count("*").alias("n_trades_24h"),
         F.countDistinct("wallet").alias("n_wallets_24h"),
@@ -94,20 +93,20 @@ def label_tokens(tok: DataFrame, grad: DataFrame, tr: DataFrame, gaps: DataFrame
     c = (tok.join(grad, "mint", "left").join(agg, "mint", "left").join(gap_minutes(tok, gaps), "mint", "left")
          .na.fill(0, ["n_trades_24h", "n_wallets_24h", "n_late_trades", "n_late_wallets", "max_real_sol_24h",
                       "n_trades_1h", "buy_sol_24h", "sell_sol_24h"])
-         .withColumn("grad_24h", F.coalesce(F.col("graduated_ts") - F.col("created_ts") <= LABEL_HORIZON_S,
+         .withColumn("grad_24h", F.coalesce(F.col("graduated_ts") - F.col("created_ts") <= cfg.LABEL_HORIZON_S,
                                             F.lit(False)))
-         .withColumn("grad_5s", F.coalesce(F.col("graduated_ts") - F.col("created_ts") <= SELF_GRAD_S, F.lit(False)))
+         .withColumn("grad_5s", F.coalesce(F.col("graduated_ts") - F.col("created_ts") <= cfg.SELF_GRAD_S, F.lit(False)))
          .withColumn("drained_1h", F.coalesce((F.col("n_trades_1h") > 0) & (F.col("peak_1h") > 0)
-                                              & (F.col("last_1h") <= DRAIN_FRAC * F.col("peak_1h")), F.lit(False)))
-         .withColumn("late_ok", (F.col("n_late_trades") >= LATE_MIN_TRADES)
-                     & (F.col("n_late_wallets") >= LATE_MIN_WALLETS) & (F.col("max_real_sol_24h") >= SURV_MIN_SOL))
+                                              & (F.col("last_1h") <= cfg.DRAIN_FRAC * F.col("peak_1h")), F.lit(False)))
+         .withColumn("late_ok", (F.col("n_late_trades") >= cfg.LATE_MIN_TRADES)
+                     & (F.col("n_late_wallets") >= cfg.LATE_MIN_WALLETS) & (F.col("max_real_sol_24h") >= cfg.SURV_MIN_SOL))
          .withColumn("label", (F.col("grad_24h") | (~F.col("drained_1h") & F.col("late_ok"))).cast("int"))
-         .withColumn("exclude_base", F.col("grad_5s") | (F.col("created_ts") + LABEL_HORIZON_S > F.lit(cover_end)))
+         .withColumn("exclude_base", F.col("grad_5s") | (F.col("created_ts") + cfg.LABEL_HORIZON_S > F.lit(cover_end)))
          .withColumn("exclude", F.col("exclude_base") | (F.col("gap1h_min") > 0)
-                     | (F.col("gaplate_min") >= GAPLATE_MAX_MIN))
+                     | (F.col("gaplate_min") >= cfg.GAPLATE_MAX_MIN))
          .withColumn("outcome_ts", F.when(F.col("grad_24h"), F.col("graduated_ts"))
-                     .when(F.col("drained_1h"), F.col("created_ts") + DRAIN_WINDOW_S)
-                     .otherwise(F.col("created_ts") + LABEL_HORIZON_S)))
+                     .when(F.col("drained_1h"), F.col("created_ts") + cfg.DRAIN_WINDOW_S)
+                     .otherwise(F.col("created_ts") + cfg.LABEL_HORIZON_S)))
     return c
 
 
@@ -117,7 +116,7 @@ def checkpoint_features(ev: DataFrame, checkpoints=(30, 60), watermark: str | No
     ev: kind ('trade' or 'complete'), mint, created_ts, ts, offset_s, wallet, is_buy, sol, real_sol, slot, tx_index,
     src_file, src_row, sent_ms. A 'complete' event (graduation, offset_s = graduated_ts - created_ts) with
     offset_s <= t closes the token at t: open_t = not graduated by created_ts + t and the curve holds more than
-    OPEN_MIN_FRAC of its peak. Rows need at least one trade by t.
+    cfg.OPEN_MIN_FRAC of its peak. Rows need at least one trade by t.
     Works on a static or a streaming DataFrame (watermark on the due time created_ts + t)."""
     trade = F.col("kind") == "trade"
     x = (ev.filter(F.col("kind").isin("trade", "complete"))
@@ -138,7 +137,7 @@ def checkpoint_features(ev: DataFrame, checkpoints=(30, 60), watermark: str | No
         F.size("wallets").alias("n_wallets"), "buy_sol", "sell_sol", F.col("last.v").alias("real_sol_now"),
         "real_sol_max",
         ((F.col("n_complete") == 0) & ((F.col("real_sol_max") == 0)
-                                       | (F.col("last.v") > OPEN_MIN_FRAC * F.col("real_sol_max")))).cast("int")
+                                       | (F.col("last.v") > cfg.OPEN_MIN_FRAC * F.col("real_sol_max")))).cast("int")
         .alias("open_t"), "last_sent_ms")
 
 
@@ -159,7 +158,7 @@ def batch_events(tok: DataFrame, grad: DataFrame, tr: DataFrame) -> DataFrame:
 
 def creator_history(c: DataFrame) -> DataFrame:
     """Creator history at each token's creation, from earlier tokens of the same creator created in
-    [created_ts - LOOKBACK_S, created_ts): cr_prev_n (all of them), cr_prev_known (outcome_ts < created_ts and not
+    [created_ts - cfg.LOOKBACK_S, created_ts): cr_prev_n (all of them), cr_prev_known (outcome_ts < created_ts and not
     excluded: what a scorer could know at that moment) and cr_prev_surv (label = 1 among the known ones).
 
     c: mint, creator, created_ts, outcome_ts, label, exclude. Returns mint, cr_prev_n, cr_prev_known, cr_prev_surv."""
@@ -168,7 +167,7 @@ def creator_history(c: DataFrame) -> DataFrame:
                  F.col("exclude").alias("p_exclude"))
     k = c.select("mint", "creator", "created_ts")
     j = k.join(p, (F.col("creator") == F.col("p_creator")) & (F.col("p_created") < F.col("created_ts"))
-               & (F.col("p_created") >= F.col("created_ts") - LOOKBACK_S))
+               & (F.col("p_created") >= F.col("created_ts") - cfg.LOOKBACK_S))
     known = (F.col("p_outcome") < F.col("created_ts")) & ~F.col("p_exclude")
     h = j.groupBy("mint").agg(F.count("*").alias("cr_prev_n"), F.count(F.when(known, 1)).alias("cr_prev_known"),
                               F.count(F.when(known & (F.col("p_label") == 1), 1)).alias("cr_prev_surv"))

@@ -18,11 +18,12 @@ from datetime import datetime, timezone
 from pyspark.sql import SparkSession, functions as F
 
 from batch import core, model
+from common.config import SPLITS
 
 ROOT = os.environ.get("HDFS_ROOT", "hdfs://namenode:8020/rugpull")
 CPS = (30, 60)
 ep = lambda d: int(datetime.fromisoformat(d).replace(tzinfo=timezone.utc).timestamp())
-TRAIN, VAL = (ep("2026-08-15"), ep("2026-08-21")), (ep("2026-08-22"), ep("2026-08-24"))
+TRAIN, VAL = (tuple(ep(d) for d in SPLITS[k]) for k in ("train", "val"))   # common/config.py
 spark = SparkSession.builder.appName("pilot-train-score").getOrCreate()
 t0 = time.time()
 

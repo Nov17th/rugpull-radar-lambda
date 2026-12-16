@@ -59,7 +59,13 @@ class Labels(unittest.TestCase):
                                 "mint string, creator string, created_ts long")
         grad = s.createDataFrame([("GRAD", TOK["GRAD"] + 20 * H), ("GRAD5", TOK["GRAD5"] + 5)],
                                  "mint string, graduated_ts long")
-        gaps = s.createDataFrame([
+        cls.trades, cls.ddl = trades, ddl
+        out = core.label_tokens(tok, grad, s.createDataFrame(trades, ddl), cls.gaps_df(s), cover_end=COVER_END)
+        cls.r = {r.mint: r for r in out.collect()}
+
+    @staticmethod
+    def gaps_df(s):
+        return s.createDataFrame([
             ("trade", TOK["GAP1H"] + 3000, TOK["GAP1H"] + 3300, 300),          # 5 min inside hour 1
             ("trade", TOK["GAP59"] + 2 * H, TOK["GAP59"] + 2 * H + 59 * 60, 59 * 60),
             ("trade", TOK["GAP60"] + 2 * H, TOK["GAP60"] + 2 * H + 30 * 60, 30 * 60),   # two gaps, 60 min total
@@ -67,8 +73,6 @@ class Labels(unittest.TestCase):
             ("trade", TOK["SHORTGAP"] + 100, TOK["SHORTGAP"] + 399, 299),       # under 5 min: ignored
             ("create", TOK["CRGAP"] + 100, TOK["CRGAP"] + 2000, 1900),          # create gap: no exclusion
         ], "kind string, gap_start long, gap_end long, dur_s long")
-        out = core.label_tokens(tok, grad, s.createDataFrame(trades, ddl), gaps, cover_end=COVER_END)
-        cls.r = {r.mint: r for r in out.collect()}
 
     def check(self, mint, label, exclude):
         r = self.r[mint]
