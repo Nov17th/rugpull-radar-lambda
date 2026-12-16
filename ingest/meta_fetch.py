@@ -1,6 +1,7 @@
 """Fetch Pump.fun token metadata through several IPFS gateways, with retries.
 
-Used as a library by ingest/collect_stream.py (fetch_one) and checks/meta_check_old.py (fetch_all).
+Used by ingest/collect_stream.py (fetch_one) and by checks/meta_check_old.py and checks/meta_throughput.py
+(fetch_all).
 
 On 2026-12-10, ipfs.io, dweb.link, w3s.link and nftstorage.link returned 429 ("switching to a service
 worker gateway only"), so URIs pointing to ipfs.io are rewritten to another gateway.
@@ -55,7 +56,8 @@ async def fetch_one(session, uri, want_json=True, tries=2):
                 return {"ok": True, "url": url, "data": data, "secs": round(time.time() - t0, 2),
                         "attempts": len(errors) + 1}
             errors.append(f"{url.split('/')[2]}:{err}")
-            await asyncio.sleep(1.5 * (k + 1))
+            if k + 1 < tries:
+                await asyncio.sleep(1.5 * (k + 1))
     return {"ok": False, "errors": errors[-6:], "secs": round(time.time() - t0, 2), "attempts": len(errors)}
 
 

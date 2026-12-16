@@ -1,22 +1,14 @@
-"""Collect the live Pump.fun stream: token-creation events, buy/sell trades, and metadata fetched as soon as a token is created.
+"""Collect the live Pump.fun stream from Solana RPC logs: token creations, trades, graduations and metadata.
 
-Source: Solana RPC logsSubscribe (public RPC by default; pass --rpc several times to fail over).
-Writes hourly JSONL files under --out (create/, trade/, complete/, meta/, gaps/). With --kafka it also
-sends events to the topics pump.create, pump.trade, pump.complete, pump.meta and pump.gaps
-(requires: pip install aiokafka).
+Writes hourly JSONL files under --out and, with --kafka, sends each record to its Kafka topic.
+Record fields and gap rules are described in ingest/README.md.
 
-Metadata: fetched as soon as a token is seen; on failure retried after 1, 5 and 30 minutes through
-3 IPFS gateways (see meta_fetch.py). ipfs.io stopped serving content directly in 2026-12, so ipfs.io
-URIs are rewritten to another gateway.
-
-Run during a work session (a few hours at a time):
-    pip install websockets aiohttp
-    nohup python3 collect_stream.py --out data_stream > collect.log 2>&1 &
-Quick 5-minute test: python3 collect_stream.py --out test_out --seconds 300
+    python ingest/collect_stream.py --out data_stream --kafka localhost:9094
 """
 import argparse
 import asyncio
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -56,28 +48,79 @@ def borsh_str(p, o):
 
 
 def parse_create(p):
+    """CreateEvent: name, symbol, uri, then mint, bonding_curve, user (signer), creator, timestamp, four
+    reserves, token_program, is_mayhem_mode, is_cashback_enabled, quote_mint, ..."""
     name, o = borsh_str(p, 0)
     sym, o = borsh_str(p, o)
     uri, o = borsh_str(p, o)
-    return {"name": name, "symbol": sym, "uri": uri, "mint": pk(p[o:o + 32]),
-            "bonding_curve": pk(p[o + 32:o + 64]), "creator": pk(p[o + 64:o + 96])}
+    d = {"name": name, "symbol": sym, "uri": uri, "mint": pk(p[o:o + 32]),
+         "bonding_curve": pk(p[o + 32:o + 64]), "user": pk(p[o + 64:o + 96]), "creator": pk(p[o + 96:o + 128])}
+    if len(p) >= o + 136:
+        d["ts"] = struct.unpack_from("<q", p, o + 128)[0]
+    if len(p) >= o + 234:
+        d["mayhem"] = bool(p[o + 200])               # is_mayhem_mode on chain
+        d["quote_mint"] = pk(p[o + 202:o + 234])
+    return d
+
+
+def trade_quote(p):
+    """Quote fields of TradeEvent, after ix_name and the shareholders list; None if the event is shorter."""
+    if len(p) < 254:
+        return None
+    _, o = borsh_str(p, 250)                       # ix_name
+    o += 1 + 32                                    # mayhem_mode, cashback and buyback fees
+    if len(p) < o + 4:
+        return None
+    o += 4 + 34 * struct.unpack_from("<I", p, o)[0]   # shareholders: (pubkey, u16) each
+    if len(p) < o + 56:
+        return None
+    amount, _, real = struct.unpack_from("<QQQ", p, o + 32)
+    return pk(p[o:o + 32]), amount, real
 
 
 def parse_trade(p):
+    """TradeEvent: mint, sol_amount, token_amount, is_buy, user, timestamp, the four curve reserves, ...,
+    quote_mint, quote_amount, virtual and real quote reserves."""
     d = {"mint": pk(p[0:32]), "sol": struct.unpack_from("<Q", p, 32)[0] / 1e9,
          "token_amount": struct.unpack_from("<Q", p, 40)[0], "is_buy": bool(p[48]),
          "user": pk(p[49:81]), "ts": struct.unpack_from("<q", p, 81)[0]}
     if len(p) >= 121:
         vsol, vtok, rsol, rtok = struct.unpack_from("<QQQQ", p, 89)
         d.update(v_sol=vsol / 1e9, v_tok=vtok, real_sol=rsol / 1e9, real_tok=rtok)
+    q = trade_quote(p)
+    if q:
+        d.update(quote_mint=q[0], quote_amount=q[1], real_quote=q[2])
     return d
 
 
-class Sink:
-    """Write hourly JSONL; optionally send to Kafka."""
+def parse_complete(p):
+    """CompleteEvent: user, mint, bonding_curve, timestamp, quote_mint."""
+    d = {"mint": pk(p[32:64]), "user": pk(p[0:32]), "bonding_curve": pk(p[64:96])}
+    if len(p) >= 104:
+        d["ts"] = struct.unpack_from("<q", p, 96)[0]
+    if len(p) >= 136:
+        d["quote_mint"] = pk(p[104:136])
+    return d
 
-    def __init__(self, out, producer=None):
-        self.out, self.producer, self.files = out, producer, {}
+
+PARSERS = {D_CREATE: ("create", parse_create), D_TRADE: ("trade", parse_trade),
+           D_COMPLETE: ("complete", parse_complete)}
+
+
+class Sink:
+    """Write hourly JSONL files and, with a Kafka producer, queue each record for Kafka.
+
+    The file is the master copy and is written first. Kafka is fed by a separate task (send_loop), so a slow
+    or stopped broker never blocks the stream; records Kafka does not get are counted in sink_err."""
+
+    def __init__(self, out, st, producer=None, max_queue=100_000):
+        self.out, self.st, self.producer, self.files = out, st, producer, {}
+        self.queue = asyncio.Queue(max_queue) if producer else None
+        self.sender, self.pending = None, set()     # pending: Kafka sends not yet confirmed
+
+    def start(self):
+        if self.producer:
+            self.sender = asyncio.create_task(self.send_loop())
 
     def _fh(self, kind):
         hour = time.strftime("%Y%m%d_%H", time.gmtime())
@@ -86,73 +129,154 @@ class Sink:
             for k in [k for k in self.files if k[0] == kind]:
                 self.files.pop(k).close()
             os.makedirs(os.path.join(self.out, kind), exist_ok=True)
-            self.files[key] = open(os.path.join(self.out, kind, f"{hour}.jsonl"), "a", buffering=1 << 16)
+            path = os.path.join(self.out, kind, f"{hour}.jsonl")
+            self.files[key] = open(path, "a", encoding="utf-8", buffering=1 << 16)
         return self.files[key]
 
-    async def put(self, kind, rec):
+    def put(self, kind, rec):
         line = json.dumps(rec, ensure_ascii=False)
         self._fh(kind).write(line + "\n")
-        if self.producer:
-            await self.producer.send(f"pump.{kind}", line.encode(), key=rec.get("mint", "").encode())
+        if self.queue is not None:
+            try:
+                self.queue.put_nowait((kind, line.encode(), rec.get("mint", "").encode()))
+            except asyncio.QueueFull:
+                sink_error(self.st, kind, RuntimeError("Kafka queue full"))
+
+    async def send_loop(self):
+        """Move queued records to Kafka; a delivery error is counted, never raised."""
+        while True:
+            kind, value, key = await self.queue.get()
+            try:
+                fut = await self.producer.send(f"pump.{kind}", value, key=key)
+                self.pending.add(fut)
+                fut.add_done_callback(lambda f, kind=kind: self._done(f, kind))
+            except asyncio.CancelledError:
+                sink_error(self.st, kind, RuntimeError("stopped before Kafka took the record"))
+                raise
+            except Exception as e:
+                sink_error(self.st, kind, e)
+            finally:
+                self.queue.task_done()
+
+    def _done(self, fut, kind):
+        # read the result even when it is no longer needed, so asyncio does not log it as unhandled
+        err = RuntimeError("send cancelled") if fut.cancelled() else fut.exception()
+        if fut not in self.pending:
+            return                                   # already counted by close()
+        self.pending.discard(fut)
+        if err is not None:
+            sink_error(self.st, kind, err)
+
+    async def close(self, wait=30, stop_wait=10):
+        """Flush files; give Kafka at most `wait` seconds to take what is queued, then stop the producer."""
+        self.flush()
+        if self.producer is None:
+            return
+        try:
+            await asyncio.wait_for(self.queue.join(), wait)
+        except asyncio.TimeoutError:
+            pass
+        if self.sender:
+            self.sender.cancel()
+            await asyncio.gather(self.sender, return_exceptions=True)
+        left = self.queue.qsize()
+        if left:
+            self.st["sink_err"] += left
+            print(f"[{time.strftime('%H:%M:%S')}] Kafka did not take {left} queued record(s); "
+                  "they are only in the files", flush=True)
+        try:
+            await asyncio.wait_for(self.producer.stop(), stop_wait)
+        except asyncio.TimeoutError:
+            print(f"[{time.strftime('%H:%M:%S')}] Kafka producer did not stop within {stop_wait} s", flush=True)
+        if self.pending:                             # sent but never confirmed
+            self.st["sink_err"] += len(self.pending)
+            self.pending.clear()
 
     def flush(self):
         for f in self.files.values():
             f.flush()
 
 
+def sink_error(st, kind, e):
+    st["sink_err"] += 1
+    if st["sink_err"] == 1:
+        print(f"[{time.strftime('%H:%M:%S')}] cannot send {kind} record: {type(e).__name__} {e}"[:200], flush=True)
+
+
+def put_safe(sink, kind, rec, st):
+    """Write one record; an error is counted and reported once, and does not stop the stream."""
+    try:
+        sink.put(kind, rec)
+    except Exception as e:
+        sink_error(st, kind, e)
+
+
 async def rpc_reader(urls, stop, sink, meta_q, st):
     sub = {"jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
            "params": [{"mentions": [PUMP]}, {"commitment": "confirmed"}]}
-    i, last_msg = 0, None
+    i, fails = 0, 0
+    last_data, gap_from, gap_rpc = None, None, None
     while time.time() < stop:
         url = urls[i % len(urls)]
         try:
             async with websockets.connect(url, max_size=None, ping_interval=20, ping_timeout=20) as ws:
                 await ws.send(json.dumps(sub))
-                if last_msg:
-                    await sink.put("gaps", {"from": last_msg, "to": time.time(), "rpc": url})
                 while time.time() < stop:
                     try:
-                        msg = await asyncio.wait_for(ws.recv(), timeout=30)
+                        msg = await asyncio.wait_for(ws.recv(), timeout=min(30, max(0.1, stop - time.time())))
                     except asyncio.TimeoutError:
+                        if time.time() >= stop:
+                            break                  # run time is over, not a disconnect
                         raise ConnectionError("no data for 30 s")
-                    last_msg = time.time()
                     res = json.loads(msg).get("params", {}).get("result", {})
                     v, slot = res.get("value"), res.get("context", {}).get("slot")
                     if not v:
-                        continue
+                        continue                   # subscription reply, not a notification
+                    now = time.time()
+                    if gap_from is not None:       # first notification after a reconnect closes the gap
+                        put_safe(sink, "gaps", {"from": gap_from, "to": now, "rpc": gap_rpc}, st)
+                        st["gap_s"] += now - gap_from
+                        gap_from = None
+                    last_data, fails = now, 0
                     st["tx"] += 1
                     if v.get("err"):
                         continue
                     sig = v.get("signature")
-                    for line in v.get("logs", []):
+                    for line in v.get("logs") or []:
+                        if line == "Log truncated":
+                            st["log_truncated"] += 1
                         if not line.startswith("Program data: "):
                             continue
                         try:
                             raw = base64.b64decode(line[14:])
-                            head, p = raw[:8], raw[8:]
-                            if head == D_TRADE:
-                                rec = parse_trade(p)
-                                rec.update(sig=sig, slot=slot)
-                                await sink.put("trade", rec)
-                                st["trade"] += 1
-                            elif head == D_CREATE:
-                                rec = parse_create(p)
-                                rec.update(sig=sig, slot=slot, seen_at=time.time())
-                                await sink.put("create", rec)
-                                st["create"] += 1
-                                meta_q.put_nowait((rec["seen_at"], 0, rec))
-                            elif head == D_COMPLETE:
-                                await sink.put("complete", {"mint": pk(p[32:64]), "sig": sig, "slot": slot,
-                                                            "seen_at": time.time()})
-                                st["complete"] += 1
+                        except (binascii.Error, ValueError):
+                            continue                # data from another program, not base64
+                        head, p = raw[:8], raw[8:]
+                        if head not in PARSERS:
+                            continue
+                        kind, parse = PARSERS[head]
+                        try:
+                            rec = parse(p)
                         except Exception:
                             st["parse_err"] += 1
+                            continue
+                        rec.update(sig=sig, slot=slot, seen_at=now)
+                        put_safe(sink, kind, rec, st)
+                        st[kind] += 1
+                        if kind == "create":
+                            meta_q.put_nowait((now, 0, rec))
         except Exception as e:
             st["reconnect"] += 1
+            fails += 1
+            if last_data is not None and gap_from is None:
+                gap_from, gap_rpc = last_data, url
             print(f"[{time.strftime('%H:%M:%S')}] disconnected from {url}: {type(e).__name__} {e}"[:200], flush=True)
             i += 1
-            await asyncio.sleep(min(2 * st["reconnect"], 15))
+            await asyncio.sleep(max(0.0, min(2 * fails, 15, stop - time.time())))
+    if gap_from is not None:                      # still disconnected when the run ended
+        end = min(time.time(), stop)
+        put_safe(sink, "gaps", {"from": gap_from, "to": end, "rpc": gap_rpc}, st)
+        st["gap_s"] += end - gap_from
 
 
 async def meta_worker(stream_stop, deadline, sink, meta_q, st, session, check_image):
@@ -174,19 +298,21 @@ async def meta_worker(stream_stop, deadline, sink, meta_q, st, session, check_im
             r = await fetch_one(session, rec["uri"], want_json=True, tries=1)
             if r["ok"]:
                 data = r["data"] if isinstance(r["data"], dict) else {"_raw": str(r["data"])[:2000]}
-                out = {"mint": rec["mint"], "uri": rec["uri"], "ok": True, "attempt": k + 1, "via": r["url"].split("/")[2],
-                       "delay_s": round(time.time() - rec["seen_at"], 1), "fetched_at": time.time(), "meta": data}
-                if check_image and data.get("image"):
-                    ir = await fetch_one(session, data["image"], want_json=False, tries=1)
+                out = {"mint": rec["mint"], "uri": rec["uri"], "ok": True, "attempt": k + 1,
+                       "via": r["url"].split("/")[2], "delay_s": round(time.time() - rec["seen_at"], 1),
+                       "fetched_at": time.time(), "meta": data}
+                image = data.get("image")
+                if check_image and isinstance(image, str) and image:
+                    ir = await fetch_one(session, image, want_json=False, tries=1)
                     out["image_ok"] = ir["ok"]
-                await sink.put("meta", out)
+                put_safe(sink, "meta", out, st)
                 st["meta_ok"] += 1
                 st["meta_ok_try"][k + 1] += 1
             elif k + 1 < len(RETRY_AFTER):
                 pending.append((rec["seen_at"] + RETRY_AFTER[k + 1], k + 1, rec))
             else:
-                await sink.put("meta", {"mint": rec["mint"], "uri": rec["uri"], "ok": False,
-                                        "errors": r.get("errors"), "fetched_at": time.time()})
+                put_safe(sink, "meta", {"mint": rec["mint"], "uri": rec["uri"], "ok": False,
+                                        "errors": r.get("errors"), "fetched_at": time.time()}, st)
                 st["meta_fail"] += 1
 
         sem = asyncio.Semaphore(16)
@@ -208,7 +334,7 @@ async def reporter(stop, st, sink, every, grace):
         print(f"[{time.strftime('%H:%M:%S')}] {dt:.0f}s tx/s={st['tx'] / dt:.0f} trade/s={st['trade'] / dt:.1f} "
               f"create={st['create']} complete={st['complete']} meta_ok={st['meta_ok']} meta_fail={st['meta_fail']} "
               f"meta_pending={st.get('meta_pending', 0)} meta_ok_by_try={dict(st['meta_ok_try'])} "
-              f"reconnects={st['reconnect']}", flush=True)
+              f"reconnects={st['reconnect']} gap_s={st['gap_s']:.0f} sink_err={st['sink_err']}", flush=True)
     if st.get("meta_pending", 0) and grace > 0:
         print(f"[{time.strftime('%H:%M:%S')}] stream stopped; retrying metadata for {st['meta_pending']} token(s) "
               f"for up to {f'{grace // 60} min' if grace >= 60 else f'{grace} s'}. "
@@ -217,7 +343,8 @@ async def reporter(stop, st, sink, every, grace):
 
 async def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rpc", action="append", help="wss URL; can be given several times")
+    ap.add_argument("--rpc", action="append",
+                    help="wss URL, can be given several times (default: $SOLANA_RPC_WSS or the public RPC)")
     ap.add_argument("--out", default="data_stream")
     ap.add_argument("--seconds", type=int, default=10 ** 9)
     ap.add_argument("--kafka", help="bootstrap servers, e.g. localhost:9094")
@@ -227,15 +354,17 @@ async def main():
                     help="after the stream stops, keep retrying pending metadata for at most this many seconds "
                          "(0 = stop at once)")
     a = ap.parse_args()
-    urls = a.rpc or ["wss://api.mainnet-beta.solana.com"]
+    urls = a.rpc or [os.environ.get("SOLANA_RPC_WSS") or "wss://api.mainnet-beta.solana.com"]
     producer = None
     if a.kafka:
         from aiokafka import AIOKafkaProducer
         producer = AIOKafkaProducer(bootstrap_servers=a.kafka, linger_ms=50, compression_type="gzip")
         await producer.start()
-    sink = Sink(a.out, producer)
-    st = Counter()
+    st = Counter(dict.fromkeys(("tx", "create", "trade", "complete", "reconnect", "gap_s", "log_truncated",
+                                "parse_err", "sink_err", "meta_ok", "meta_fail"), 0))
     st["meta_ok_try"] = Counter()
+    sink = Sink(a.out, st, producer)
+    sink.start()
     stop = time.time() + a.seconds
     meta_q = asyncio.Queue()
     try:
@@ -244,12 +373,10 @@ async def main():
                                  meta_worker(stop, stop + a.meta_grace, sink, meta_q, st, session, a.check_image),
                                  reporter(stop, st, sink, a.report_every, a.meta_grace))
     finally:                                       # also runs on Ctrl+C
-        sink.flush()
-        if producer:
-            await producer.stop()
+        await sink.close()
         os.makedirs(a.out, exist_ok=True)
-        json.dump({k: (dict(v) if isinstance(v, Counter) else v) for k, v in st.items()},
-                  open(os.path.join(a.out, "summary.json"), "w"), indent=1)
+        with open(os.path.join(a.out, "summary.json"), "w") as f:
+            json.dump({k: (dict(v) if isinstance(v, Counter) else v) for k, v in st.items()}, f, indent=1)
 
 
 if __name__ == "__main__":
