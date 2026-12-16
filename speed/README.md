@@ -40,7 +40,7 @@ docker compose -f compose/docker-compose.pilot.yml run --rm spark-submit speed/c
 `--packages` downloads the Kafka connector and its dependencies from Maven Central on first use (63 MB, cached
 in the `ivy-cache` volume). The replay refuses any range that touches 11 Sep - 7 Oct.
 
-First runs on the Acer laptop (15 Dec 2026), replay x60:
+First runs on a laptop (15 Dec 2026), replay x60:
 
 | Run | Event time | Messages | Speed vs batch | Kafka -> ES latency p50 / p95 | Peak RAM |
 |---|---|---|---|---|---|

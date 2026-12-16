@@ -27,7 +27,7 @@ Label in `curated.py`: docs/CONVENTIONS.md with the 0.1 SOL survival floor of th
 exclusions are not applied in the pilot; `exclude_base` covers graduation within 5 s and tokens whose 24 h
 window runs past the end of the trade data.
 
-First run on the Acer laptop (Ryzen 5 5600H, 16 GB, 15 Dec 2026): load 139 s, clean 326 s, curated 313 s,
+First run on a laptop (Ryzen 5 5600H, 16 GB, 15 Dec 2026): load 139 s, clean 326 s, curated 313 s,
 index 46 s, check 16 s; peak container RAM 5.5 GiB. 82.1 M raw trades, 78.0 M after de-duplication,
 866,741 tokens. Against the graph repo (710,921 tokens created 10-27 Aug): same tokens, survival 4.943% vs
 4.943%, 1 label differs, 72 `drained_1h` differ (ties in trade order within one slot and transaction index),
