@@ -9,6 +9,10 @@ from pyspark.sql import DataFrame, SparkSession, functions as F
 
 FEATURES = ["n_trades", "n_wallets", "buy_sol", "sell_sol", "real_sol_now", "real_sol_max"]
 GBT_PARAMS = dict(max_iter=60, max_depth=4, step_size=0.1, seed=1)
+# Training rows are hash-partitioned by mint into a fixed number of partitions and sorted by mint before fitting:
+# GBT samples split candidates per partition (above 10,000 rows), so the model then does not depend on the number
+# of executors or on how the input files were split.
+TRAIN_PARTITIONS = 8
 
 
 def _wrap(jdf, spark: SparkSession) -> DataFrame:
@@ -28,7 +32,9 @@ def _arr(spark, cls, items):
 
 def train(df: DataFrame, path: str, max_iter=GBT_PARAMS["max_iter"], max_depth=GBT_PARAMS["max_depth"],
           step_size=GBT_PARAMS["step_size"], seed=GBT_PARAMS["seed"]):
-    """Fit VectorAssembler(FEATURES) + GBTClassifier on df (FEATURES and label) and save it to path."""
+    """Fit VectorAssembler(FEATURES) + GBTClassifier on df (mint, FEATURES and label) and save it to path."""
+    if "mint" not in df.columns:
+        raise ValueError("training rows need mint (fixed partitioning)")
     spark = df.sparkSession
     jvm = spark._jvm
     ml = jvm.org.apache.spark.ml
@@ -36,7 +42,8 @@ def train(df: DataFrame, path: str, max_iter=GBT_PARAMS["max_iter"], max_depth=G
         .setOutputCol("features")
     gbt = ml.classification.GBTClassifier().setLabelCol("label_d").setFeaturesCol("features") \
         .setMaxIter(max_iter).setMaxDepth(max_depth).setStepSize(step_size).setSeed(seed)
-    data = df.select(*[F.col(c).cast("double") for c in FEATURES], F.col("label").cast("double").alias("label_d"))
+    data = (df.repartition(TRAIN_PARTITIONS, "mint").sortWithinPartitions("mint")
+            .select(*[F.col(c).cast("double") for c in FEATURES], F.col("label").cast("double").alias("label_d")))
     pm = ml.Pipeline().setStages(_arr(spark, ml.PipelineStage, [va, gbt])).fit(data._jdf)
     pm.write().overwrite().save(path)
     return pm

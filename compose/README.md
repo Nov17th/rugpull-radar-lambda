@@ -26,3 +26,51 @@ Minimal single-machine stack for the pilot: HDFS 3.4.1 (namenode, datanode, repl
 localhost only), Kafka 4.1.0 with `--profile stream` (heap 256-512 MB), and a one-off `spark-submit` driver.
 Every container has a memory limit. Web UIs: HDFS `localhost:9870`, Spark `localhost:8080`, Elasticsearch
 `localhost:9200`. See `batch/README.md` and `speed/README.md`.
+
+## Scale-out overlay (`docker-compose.scale.yml`)
+
+Used on top of the pilot file (`-f docker-compose.pilot.yml -f docker-compose.scale.yml`); the pilot file alone is
+unchanged. Two datanodes with replication 2 (a stopped datanode is declared dead after about a minute), two Spark
+workers of 2 cores and 1800 MB each (one executor of 1400 MB per worker), Kafka topics with 3 partitions on their own
+volume (`kafka-data-scale`), Elasticsearch one node as before. `batch/run_pilot.sh` takes the stack from `C` and
+`UP`; `ES_LATE=1` starts Elasticsearch only for the index step. The stream driver takes `RAW_RUN` for a new raw
+output path and checkpoint (new topics) and prints one `PROGRESS` line per micro-batch (`speed/progress.py`).
+
+Results on a laptop with 16 GB RAM (Docker VM 12 GB), development data only (tokens created 10-27 Aug):
+
+| Batch step (s) | 1 worker, 2 cores | 2 workers, 4 cores |
+|---|---|---|
+| load raw into HDFS | 121 | 121 |
+| clean | 454 | 291 |
+| curated | 325 | 238 |
+| train + batch scores | 183 | 158 |
+| index | 62 | 54 |
+| compare with the label table | 318 | 230 |
+| peak RAM, all containers | 5.9 GiB | 7.8 GiB (Elasticsearch started late) |
+
+Labels equal the minimal stack's run (label, exclude, grad_24h: 0 differences; every curated token column equal).
+The GBT is trained on rows hash-partitioned by mint into a fixed number of partitions (`batch/model.py`), so the
+1- and 2-worker models agree: 30 s scores equal to 1e-15, 60 s scores differ on 11 of 1.24 M rows (near-tied split).
+
+Stream (2 workers, `speed/stream_pilot.py`, replay of the original HF files, 6 h windows on 16-17 Aug):
+
+| Run | events | rate sent | latency p50 / p95 / p99 (s) | speed = batch |
+|---|---|---|---|---|
+| x60 | 857 k | 2.4 k/s | 9.4 / 12.2 / 14.3 | 8512/8512, 8515/8515 rows, score diff 0 |
+| unlimited | 1.01 M | 8.5 k/s (one producer) | 10.1 / 13.9 / 15.6 | 8847/8847, 8855/8855, score diff 0 |
+
+Micro-batches of the speed query take 3-4 s whatever their size (about 2.4 k events/s at x60, 8 k events/s when
+unlimited), so latency is set by two to three micro-batches (join, then aggregation behind the watermark), not by
+state: the join holds 9-50 k rows (under 50 MB) and drops nothing. Unjoinable trades are a few percent of the join
+input, so filtering them early was not tried. The sustained rate is at least 8 k events/s; one replay process
+could not send faster.
+
+Fault test (x60 run): datanode2 and spark-worker2 stopped two minutes in, started again two minutes later. One
+speed micro-batch took 100 s (HDFS writes waiting for the dead datanode, lost executor re-run), the next one caught up
+372 k rows in 7 s; latency p95 was 107 s during the fault window and back to 10.6 s after it. Speed still equalled
+batch on every row (6137/6137 and 6146/6146), the master gave the application a new executor when the worker came
+back, and `hdfs fsck /` reported healthy with no under-replicated block. The same stop during the batch curated step
+lost one task: the step took 291 s instead of 238 s and the curated tokens were equal.
+
+Disk: Spark shuffle files grow the Docker data disk (`docker_data.vhdx`) to its peak use and it does not shrink by
+itself (a sparse flag on the file did not return space); compact it with Docker and WSL stopped after heavy runs.

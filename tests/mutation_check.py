@@ -106,6 +106,23 @@ M = [  # (description, file, old, new, test module)
     ("stream: graduation records read as trades", "speed/events.py",
      'F.when(F.col("topic") == "pump.trade", "trade").otherwise("complete")', 'F.lit("trade")',
      "tests.test_stream_events"),
+    ("progress: join state counted as aggregation state", "speed/progress.py",
+     '"join_rows": rows(lambda n: "join" in n.lower()),', '"join_rows": 0,', "tests.test_progress"),
+    ("progress: only the first state operator counted", "speed/progress.py",
+     'ops = p.get("stateOperators") or []', 'ops = (p.get("stateOperators") or [])[:1]', "tests.test_progress"),
+    ("progress: watermark drops of one operator only", "speed/progress.py",
+     '"late_dropped": sum(o.get("numRowsDroppedByWatermark", 0) for o in ops),',
+     '"late_dropped": ops[0].get("numRowsDroppedByWatermark", 0) if ops else 0,', "tests.test_progress"),
+    ("progress: listener emits nothing", "speed/progress.py",
+     'self.emit(line(json.loads(event.progress.json)))', 'pass', "tests.test_progress"),
+    ("train: round-robin repartition (depends on input order) instead of by mint", "batch/model.py",
+     'df.repartition(TRAIN_PARTITIONS, "mint").sortWithinPartitions("mint")',
+     'df.repartition(TRAIN_PARTITIONS).sortWithinPartitions("mint")', "tests.test_model"),
+    ("train: rows not sorted within the fixed partitions", "batch/model.py",
+     'df.repartition(TRAIN_PARTITIONS, "mint").sortWithinPartitions("mint")', 'df.repartition(TRAIN_PARTITIONS, "mint")',
+     "tests.test_model"),
+    ("train: rows without mint accepted", "batch/model.py",
+     'if "mint" not in df.columns:', 'if False:', "tests.test_model"),
 ]
 only = sys.argv[1:]
 rows = []

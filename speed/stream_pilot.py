@@ -9,6 +9,7 @@
    Open rows are scored by the batch GBT of their checkpoint (batch/model.py, models/gbt_<t> on HDFS, loaded at
    start). Rows go to the serving index `tokens` (speed part, serving/es.py), to the audit index `scores`
    (id = mint:t, for latency) and to HDFS speed/scores.
+Every micro-batch of both queries prints a PROGRESS line (durations, state rows; speed/progress.py).
 
 spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.3.0 --conf spark.sql.shuffle.partitions=4 \
     speed/stream_pilot.py [--minutes N]
@@ -23,15 +24,17 @@ import urllib.request
 from pyspark.sql import SparkSession, functions as F, types as T
 
 from batch import core, model
-from speed import events
+from speed import events, progress
 from serving import es as es_mod
 
 ROOT = os.environ.get("HDFS_ROOT", "hdfs://namenode:8020/rugpull")
 ES = os.environ.get("ES_URL", "http://elasticsearch:9200")
 BOOT = os.environ.get("KAFKA_BOOTSTRAP", "kafka:9092")
 RUN = os.environ.get("STREAM_RUN", "")  # speed checkpoint suffix (new shuffle partitions need a new checkpoint).
-# The raw query always keeps one checkpoint: it resumes from its Kafka offsets, and a new checkpoint on the same
-# output path would restart batch ids that the file sink log has already committed, so it would write nothing.
+# The raw query keeps one checkpoint per output path: it resumes from its Kafka offsets, and a new checkpoint on the
+# same output path would restart batch ids that the file sink log has already committed, so it would write nothing.
+# RAW_RUN names a new pair (raw/stream<RAW_RUN>, checkpoints/raw_stream<RAW_RUN>), e.g. for new Kafka topics.
+RAW_RUN = os.environ.get("RAW_RUN", "")
 CPS = (30, 60)
 SENTINEL = "__watermark__"   # end-of-replay token (speed/flush_watermark.py) that moves the watermark past the last tokens
 SCORES_MAPPING = {"settings": {"number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": "1s"},
@@ -71,6 +74,7 @@ def main() -> None:
     minutes = float(sys.argv[sys.argv.index("--minutes") + 1]) if "--minutes" in sys.argv else None
     spark = SparkSession.builder.appName("pilot-stream").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
+    spark.streams.addListener(progress.Listener())   # one PROGRESS line per micro-batch (speed/progress.py)
     for idx, mapping in (("scores", SCORES_MAPPING), ("tokens", es_mod.TOKENS_MAPPING)):
         try:
             es("HEAD", f"/{idx}")
@@ -89,15 +93,16 @@ def main() -> None:
                                               F.get_json_object("json", "$.created_ts"),
                                               F.get_json_object("json", "$.graduated_ts")).cast("long"))
            .withColumn("hour", F.date_format(F.timestamp_seconds("event_ts"), "yyyy-MM-dd-HH")))
-    q_raw = (raw.writeStream.format("parquet").partitionBy("topic", "hour")
-             .option("path", f"{ROOT}/raw/stream").option("checkpointLocation", f"{ROOT}/checkpoints/raw_stream")
+    q_raw = (raw.writeStream.queryName("raw").format("parquet").partitionBy("topic", "hour")
+             .option("path", f"{ROOT}/raw/stream{RAW_RUN}")
+             .option("checkpointLocation", f"{ROOT}/checkpoints/raw_stream{RAW_RUN}")
              .trigger(processingTime="10 seconds").start())
 
     # 2. Speed layer: live records (ingest/replay_stream.py format) joined to their create (speed/events.py)
     kafka = src.select("topic", "partition", "offset", F.col("value").cast("string").alias("value"),
                        (F.unix_millis("timestamp")).alias("timestamp_ms"))
     feats = core.checkpoint_features(events.speed_events(kafka, watermark="90 seconds"), CPS, time_col="cr_time")
-    q_speed = (feats.writeStream.outputMode("append").foreachBatch(to_es)
+    q_speed = (feats.writeStream.queryName("speed").outputMode("append").foreachBatch(to_es)
                .option("checkpointLocation", f"{ROOT}/checkpoints/speed_scores{RUN}")
                .trigger(processingTime="2 seconds").start())
     print("STREAM started", flush=True)

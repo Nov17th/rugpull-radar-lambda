@@ -107,5 +107,41 @@ class Scoring(unittest.TestCase):
                 self.assertLessEqual(abs(a.score - b.score), 1e-6, k)
 
 
+class Reproducible(unittest.TestCase):
+    """The same training rows give the same model whatever the input partitioning (number of executors, file
+    split): train() repartitions by mint into model.TRAIN_PARTITIONS and sorts by mint before fitting. Over
+    10,000 rows GBT samples the rows for its split candidates per partition, so without it a 1-executor and a
+    2-executor run score differently."""
+
+    def test_same_scores_for_any_partitioning(self):
+        s = spark()
+        rnd = random.Random(3)
+        rows = []
+        for i in range(16_000):
+            k = rnd.randint(1, 40)
+            rows.append((f"M{i:05d}", 30, 1, k, rnd.randint(1, k), rnd.random() * 9, rnd.random() * 5,
+                         rnd.random() * 30, rnd.random() * 40, int(rnd.random() < 0.02 * k)))
+        ddl = ("mint string, checkpoint int, open_t int, n_trades long, n_wallets long, buy_sol double, "
+               "sell_sol double, real_sol_now double, real_sol_max double, label int")
+        with TempDir() as d:
+            s.createDataFrame(rows, ddl).coalesce(1).write.parquet(os.path.join(d, "one"))
+            s.createDataFrame(rnd.sample(rows, len(rows)), ddl).repartition(5).write.parquet(os.path.join(d, "five"))
+            df, shuffled = s.read.parquet(os.path.join(d, "one")), s.read.parquet(os.path.join(d, "five"))
+            a, b = os.path.join(d, "a"), os.path.join(d, "b")
+            model.train(df, a, max_iter=3, max_depth=3)
+            model.train(shuffled, b, max_iter=3, max_depth=3)
+            sa = {r.mint: r.score for r in model.score({30: model.load(s, a)}, df).collect()}
+            sb = {r.mint: r.score for r in model.score({30: model.load(s, b)}, df).collect()}
+        self.assertEqual(set(sa), set(sb))
+        self.assertEqual(sum(sa[k] != sb[k] for k in sa), 0)   # count, not a diff of 16,000 scores
+
+    def test_mint_required(self):
+        df = spark().createDataFrame([(1, 1, 1.0, 1.0, 1.0, 1.0, 1)], "n_trades long, n_wallets long, "
+                                     "buy_sol double, sell_sol double, real_sol_now double, real_sol_max double, "
+                                     "label int")
+        with TempDir() as d, self.assertRaises(ValueError):
+            model.train(df, os.path.join(d, "m"), max_iter=1)
+
+
 if __name__ == "__main__":
     unittest.main()
