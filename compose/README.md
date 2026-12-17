@@ -83,3 +83,19 @@ curated tokens were equal.
 
 Disk: Spark shuffle files grow the Docker data disk (`docker_data.vhdx`) to its peak use and it does not shrink by
 itself (a sparse flag on the file did not return space); compact it with Docker and WSL stopped after heavy runs.
+
+## HDFS on two machines (`docker-compose.multihost.yml`, `docker-compose.datanode-remote.yml`)
+
+The namenode machine runs the pilot, scale and multihost files together, without its local `datanode2`; the other
+machine runs only `docker-compose.datanode-remote.yml` (one datanode). Both read `compose/.env` (not committed;
+copy `compose/.env.example`): `NN_HOST`/`NN_IP` for the namenode machine and `DN2_HOST`/`DN2_IP` for the other one.
+The names are aliases mapped to the LAN addresses in every container that talks to HDFS (`extra_hosts`); datanodes
+register under them (`dfs.datanode.hostname`) and clients reach datanodes by name
+(`dfs.client.use.datanode.hostname`, also passed to Spark), so container addresses stay on their machine. Open on
+the namenode machine: 8020, 9870, 9866, 9864, 9867; on the datanode machine: 9866, 9864, 9867. Both machines need
+the same image (`apache/hadoop:3.4.1`).
+
+Checked on the namenode machine alone: the datanode registers as `NN_HOST`, a 64 MB file written and read back
+through that name has the same checksum, and Spark reads and writes HDFS through it. Files keep replication 2, so
+when the second datanode joins, the namenode copies every under-replicated block to it over the LAN; lower the
+replication of existing data first (`hdfs dfs -setrep -R 1 /rugpull`) unless that copy is wanted.
