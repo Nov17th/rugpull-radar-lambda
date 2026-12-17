@@ -38,21 +38,29 @@ output path and checkpoint (new topics) and prints one `PROGRESS` line per micro
 
 Results on a laptop with 16 GB RAM (Docker VM 12 GB), development data only (tokens created 10-27 Aug):
 
-| Batch step (s) | 1 worker, 2 cores | 2 workers, 4 cores |
+| Batch step (s), run 1 / run 2 | 1 worker, 2 cores | 2 workers, 4 cores |
 |---|---|---|
 | load raw into HDFS | 121 | 121 |
-| clean | 454 | 291 |
-| curated | 325 | 238 |
+| clean | 454 / 537* | 291 / 439 |
+| curated | 325 / 309 | 238 / 295 |
 | train + batch scores | 183 | 158 |
 | index | 62 | 54 |
 | compare with the label table | 318 | 230 |
 | peak RAM, all containers | 5.9 GiB | 7.8 GiB (Elasticsearch started late) |
 
+Run 2 repeated clean and curated only; * ran alongside the unit tests. Step times vary by up to half between runs
+on this machine (other programs, disk), so the 2-worker gain on clean and curated is anywhere from a few percent to about a third,
+not a fixed figure; repeat a step several times before quoting a speed-up.
+
 Labels equal the minimal stack's run (label, exclude, grad_24h: 0 differences; every curated token column equal).
 The GBT is trained on rows hash-partitioned by mint into a fixed number of partitions (`batch/model.py`), so the
-1- and 2-worker models agree: 30 s scores equal to 1e-15, 60 s scores differ on 11 of 1.24 M rows (near-tied split).
+1- and 2-worker models agree: 30 s scores equal to 1e-15, 60 s scores differ on 11 of 1.24 M rows. Leaf values differ in the last bit from tree 1 on (the sums
+gathered from the executors are added in another order); in tree 28 of 60 this flips one near-tied split (buy_sol
+<= 98.66 against sell_sol <= 84.17), which moves those 11 tokens to another leaf.
 
-Stream (2 workers, `speed/stream_pilot.py`, replay of the original HF files, 6 h windows on 16-17 Aug):
+Stream (2 workers, `speed/stream_pilot.py`, replay of the original HF files; x60: 16 Aug 12:00-18:00 UTC, unlimited: 16 Aug 18:00-17 Aug 00:00, fault test:
+17 Aug 00:00-06:00). These days are inside the model's training days (15-20 Aug): the speed = batch counts check
+that both layers compute the same features and scores, they are not a measure of model quality.
 
 | Run | events | rate sent | latency p50 / p95 / p99 (s) | speed = batch |
 |---|---|---|---|---|
@@ -70,7 +78,8 @@ speed micro-batch took 100 s (HDFS writes waiting for the dead datanode, lost ex
 372 k rows in 7 s; latency p95 was 107 s during the fault window and back to 10.6 s after it. Speed still equalled
 batch on every row (6137/6137 and 6146/6146), the master gave the application a new executor when the worker came
 back, and `hdfs fsck /` reported healthy with no under-replicated block. The same stop during the batch curated step
-lost one task: the step took 291 s instead of 238 s and the curated tokens were equal.
+lost one task; the step took 291 s (238 and 295 s without a fault, so no slowdown can be read from it) and the
+curated tokens were equal.
 
 Disk: Spark shuffle files grow the Docker data disk (`docker_data.vhdx`) to its peak use and it does not shrink by
 itself (a sparse flag on the file did not return space); compact it with Docker and WSL stopped after heavy runs.
