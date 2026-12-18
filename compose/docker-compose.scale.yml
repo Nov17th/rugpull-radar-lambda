@@ -1,0 +1,100 @@
+# Scale-out overlay for the single-machine pilot: two datanodes (replication 2), two Spark workers with fixed
+# cores and memory, Kafka topics with 3 partitions on their own volume. Elasticsearch stays one node.
+# Use it on top of the minimal file; the minimal file alone still runs as before:
+#
+#   S="docker compose -f compose/docker-compose.pilot.yml -f compose/docker-compose.scale.yml"
+#   $S up -d namenode datanode datanode2 spark-master spark-worker elasticsearch     # 1 worker
+#   $S up -d spark-worker2                                                          # 2 workers
+#   $S --profile stream up -d kafka kafka-init
+#   $S run --rm spark-submit <job.py> [args]
+#
+# Memory limits (VM of 12 GB): namenode 900m, 2 datanodes 900m, master 768m, 2 workers 2300m, Elasticsearch
+# 1800m, driver 1200m, Kafka 1g. Each worker offers 2 cores and 1800m; one executor of 1400m (+384m overhead)
+# per worker, so 1 worker = 2 cores and 2 workers = 4 cores for the same job.
+
+x-hadoop-env: &hadoop-env
+  CORE-SITE.XML_fs.defaultFS: hdfs://namenode:8020
+  HDFS-SITE.XML_dfs.namenode.rpc-address: namenode:8020
+  HDFS-SITE.XML_dfs.replication: "2"
+  HDFS-SITE.XML_dfs.permissions.enabled: "false"
+  HDFS-SITE.XML_dfs.namenode.datanode.registration.ip-hostname-check: "false"
+  HDFS-SITE.XML_dfs.namenode.name.dir: /hadoop/dfs/name/nn
+  HDFS-SITE.XML_dfs.datanode.data.dir: /hadoop/dfs/data
+  # a stopped datanode is declared dead after ~1 min (default ~10.5 min), so re-replication starts in the test
+  HDFS-SITE.XML_dfs.namenode.heartbeat.recheck-interval: "30000"
+  HDFS-SITE.XML_dfs.heartbeat.interval: "3"
+  HADOOP_HEAPSIZE_MAX: 512m
+
+x-worker: &worker
+  image: apache/spark:4.3.0-python3
+  command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077",
+            "--cores", "2", "--memory", "1800m"]
+  environment:
+    SPARK_NO_DAEMONIZE: "true"
+    SPARK_DAEMON_MEMORY: 256m
+    SPARK_WORKER_DIR: /tmp/spark-work
+  depends_on: [spark-master]
+  mem_limit: 2300m
+
+services:
+  namenode:
+    environment:
+      <<: *hadoop-env
+      ENSURE_NAMENODE_DIR: /hadoop/dfs/name/nn
+
+  datanode:
+    environment: *hadoop-env
+
+  datanode2:
+    image: apache/hadoop:3.4.1
+    container_name: datanode2
+    hostname: datanode2
+    user: root
+    command: ["hdfs", "datanode"]
+    environment: *hadoop-env
+    depends_on: [namenode]
+    volumes:
+      - hdfs-data2:/hadoop/dfs/data
+    mem_limit: 900m
+
+  spark-worker:
+    <<: *worker
+    container_name: spark-worker
+    hostname: spark-worker
+
+  spark-worker2:
+    <<: *worker
+    container_name: spark-worker2
+    hostname: spark-worker2
+
+  spark-submit:
+    entrypoint: ["/opt/spark/bin/spark-submit", "--master", "spark://spark-master:7077",
+                 "--driver-memory", "768m", "--executor-memory", "1400m", "--executor-cores", "2",
+                 "--total-executor-cores", "4",
+                 "--conf", "spark.sql.session.timeZone=UTC",
+                 "--conf", "spark.sql.shuffle.partitions=64",
+                 "--conf", "spark.hadoop.fs.defaultFS=hdfs://namenode:8020",
+                 "--conf", "spark.hadoop.dfs.replication=2",
+                 "--conf", "spark.jars.ivy=/tmp/ivy"]
+
+  kafka:
+    volumes: !override
+      - kafka-data-scale:/var/lib/kafka/data
+
+  kafka-init:
+    volumes: !override []
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for t in pump.create pump.trade pump.complete pump.meta; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+            --topic $$t --partitions 3 --replication-factor 1 --config retention.ms=21600000
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+          --topic pump.gaps --partitions 1 --replication-factor 1 --config retention.ms=21600000
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe | grep -E "^Topic:"
+
+volumes:
+  hdfs-data2:
+  kafka-data-scale:

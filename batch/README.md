@@ -1,0 +1,79 @@
+# Batch pilot (single machine, minimal RAM)
+
+A small end-to-end run of the batch layer on tokens created 10-31 Aug 2026 (train period only).
+Nothing from 11 Sep onwards (locked test period) goes into HDFS or Elasticsearch.
+
+| Step | Code | Output |
+|---|---|---|
+| Prepare input on the host | `batch/prepare_pilot_input.py` | `data/pilot/` (whole August trade files, filtered creates/graduates, 31 Aug tail) |
+| Load raw | `hdfs dfs -put` in `batch/run_pilot.sh` | `/rugpull/raw/{trades,creates,graduates}` |
+| Clean | `batch/clean.py` | `/rugpull/clean/trades` (parquet by trade day `dt`), creates, graduates |
+| Curated | `batch/curated.py` | `/rugpull/curated/tokens`, one row per token with the label |
+| Serve | `batch/index_es.py` | Elasticsearch index `tokens` |
+| Check | `batch/compare_ref.py` | per-token agreement with the graph repo's `tokens.parquet` |
+
+Services: `compose/docker-compose.pilot.yml` (HDFS 3.4.1 with 1 namenode and 1 datanode, replication 1;
+Spark 4.3.0 with 1 master and 1 worker of 4 cores and 2 GB; Elasticsearch 8.19.8 single node, 1 GB heap,
+security off, bound to localhost; Kafka 4.1.0 only with `--profile stream`). Kibana is not part of the pilot.
+
+```bash
+python batch/prepare_pilot_input.py --src <graph repo>/data/processed --out data/pilot \
+    --ref <graph repo>/data/processed/pilot_l2_s01/tokens.parquet
+bash batch/run_pilot.sh
+docker compose -f compose/docker-compose.pilot.yml down          # keep the volumes
+```
+
+Label in `curated.py`: docs/CONVENTIONS.md with the 0.1 SOL survival floor of the graph repo. Data-gap
+exclusions are not applied in the pilot; `exclude_base` covers graduation within 5 s and tokens whose 24 h
+window runs past the end of the trade data.
+
+First run on a laptop (Ryzen 5 5600H, 16 GB, 15 Dec 2026): load 139 s, clean 326 s, curated 313 s,
+index 46 s, check 16 s; peak container RAM 5.5 GiB. 82.1 M raw trades, 78.0 M after de-duplication,
+866,741 tokens. Against the graph repo (710,921 tokens created 10-27 Aug): same tokens, survival 4.943% vs
+4.943%, 1 label differs, 72 `drained_1h` differ (ties in trade order within one slot and transaction index),
+629 `exclude_base` differ (the reference cut its data at 28 Aug, so its last-day tokens hit the end of data).
+
+## Step 1b (16 Dec 2026): shared code, tests, model, serving index
+
+Label, trade order, cleaning and checkpoint features live in `batch/core.py`, used by the batch jobs and by the
+speed layer; tests in `tests/` (see `tests/README.md`). `batch/train_score.py` trains one GBT per checkpoint
+(train 15-20 Aug, validation 22-23 Aug, open and not excluded tokens) and writes `curated/scores`.
+
+| Step | Time | Result |
+|---|---|---|
+| clean | 692 s | 82,146,407 -> 77,950,308 trades; every trade keeps src_file/src_row |
+| curated | 516 s | 866,741 tokens; exclude_base 9,662, exclude 69,602 (gap rules); survival among kept 4.03% |
+| train + batch scores | 285 s | val PR-AUC 0.318 at 30 s (base 6.3%), 0.381 at 60 s (base 7.0%); 6 speed features only |
+| index_es | 77 s | serving index `tokens`, 866,741 documents |
+| compare_ref | 240 s | 710,921 tokens: 0 differences in label, exclude, exclude_base, drained_1h, last_1h, gaps and counts |
+
+Peak RAM of all containers during the batch steps: 5.7 GiB.
+
+## MLlib GBT on the full feature table (`batch/gbt.py`, `batch/train_gbt.py`)
+
+The main MLlib model: one GBT per checkpoint (0, 30, 60, 300 s) on `features_<t>s.parquet`, the feature table of the
+Web Mining GBT (37 features after dropping `drained_now` and adding `real_sol_frac`; open, non-excluded tokens only;
+missing values -> -1, since MLlib trees do not accept NaN; a token with trades and no reserve value stops the job).
+`batch/model.py` stays the six-feature model of the speed pilot.
+
+Training follows the Web Mining GBT: early stopping on the last train day (20 Aug, `validationIndicatorCol`), then a
+refit on 15-20 Aug with that number of trees; maxDepth {4, 5} x stepSize {0.05, 0.1} x class weight {none, balanced}
+chosen on validation PR-AUC (22-23 Aug) with seed 0; seeds 0, 1, 2. Rows are hash-partitioned by mint into a fixed
+number of partitions before fitting (as in `batch/model.py`), so the model does not depend on the number of workers.
+Each saved model is a PipelineModel (feature preparation, VectorAssembler, GBT): `models/mllib/<run>/<t>s_s<seed>`.
+Scores of the validation and development test tokens go to `models/mllib/<run>/preds_<t>s` in the Web Mining
+prediction format, so the shared `evaluate.py` of the graph repo scores both GBTs the same way.
+
+```bash
+# feature tables of the graph repo into HDFS (copied to data/pilot/wm_features/ first, mounted at /staging)
+docker exec namenode hdfs dfs -mkdir -p /rugpull/curated
+docker exec namenode hdfs dfs -put -f /staging/wm_features /rugpull/curated/
+$C run --rm spark-submit batch/train_gbt.py --tag pilot              # all checkpoints, ~1 h on 4 cores
+bash batch/fetch_mllib.sh mllib_gbt_pilot                            # -> experiments/mllib/*.parquet, *.json
+# 22 Dec only: score the final test set with the saved models, no retraining
+$C run --rm spark-submit batch/train_gbt.py --load mllib_gbt_std --tag final --unlock-test
+```
+
+`FEATURES_DIR` and `MLLIB_DIR` override the input and output paths; without spark-submit the job runs on a local
+Spark (`PYTHONPATH=. python batch/train_gbt.py`, file:/// paths allowed). Each checkpoint writes one `BENCH` line
+(job `mllib_gbt`: seconds, grid seconds, train rows, executors, cores) for the scaling runs.

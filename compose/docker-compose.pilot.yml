@@ -1,0 +1,163 @@
+# Minimal single-machine pilot: HDFS (1 namenode + 1 datanode), Spark (1 master + 1 worker),
+# Elasticsearch (1 node) and, with the "stream" profile, Kafka. Kibana is not part of the pilot.
+# Target: under 7-8 GB RAM in total. Every container has a memory limit and a fixed Java heap.
+#
+#   docker compose -f compose/docker-compose.pilot.yml up -d                     # batch services
+#   docker compose -f compose/docker-compose.pilot.yml --profile stream up -d    # plus Kafka
+#   docker compose -f compose/docker-compose.pilot.yml run --rm spark-submit <job.py> [args]
+#
+# Input files are prepared on the host in ${PILOT_DATA} (default data/pilot, never committed) by
+# batch/prepare_pilot_input.py and mounted read-only into the namenode at /staging.
+
+x-hadoop-env: &hadoop-env
+  CORE-SITE.XML_fs.defaultFS: hdfs://namenode:8020
+  HDFS-SITE.XML_dfs.namenode.rpc-address: namenode:8020
+  HDFS-SITE.XML_dfs.replication: "1"
+  HDFS-SITE.XML_dfs.permissions.enabled: "false"
+  HDFS-SITE.XML_dfs.namenode.datanode.registration.ip-hostname-check: "false"
+  HDFS-SITE.XML_dfs.namenode.name.dir: /hadoop/dfs/name/nn
+  HDFS-SITE.XML_dfs.datanode.data.dir: /hadoop/dfs/data
+  HADOOP_HEAPSIZE_MAX: 512m
+
+x-spark-env: &spark-env
+  SPARK_NO_DAEMONIZE: "true"
+
+services:
+  namenode:
+    image: apache/hadoop:3.4.1
+    container_name: namenode
+    hostname: namenode
+    user: root
+    command: ["hdfs", "namenode"]
+    environment:
+      <<: *hadoop-env
+      ENSURE_NAMENODE_DIR: /hadoop/dfs/name/nn   # formatted on first start
+    ports:
+      - "127.0.0.1:9870:9870"
+    volumes:
+      - hdfs-name:/hadoop/dfs/name
+      - ${PILOT_DATA:-../data/pilot}:/staging:ro
+    mem_limit: 900m
+
+  datanode:
+    image: apache/hadoop:3.4.1
+    container_name: datanode
+    hostname: datanode
+    user: root
+    command: ["hdfs", "datanode"]
+    environment: *hadoop-env
+    depends_on: [namenode]
+    volumes:
+      - hdfs-data:/hadoop/dfs/data
+    mem_limit: 900m
+
+  spark-master:
+    image: apache/spark:4.3.0-python3
+    container_name: spark-master
+    hostname: spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master"]
+    environment:
+      <<: *spark-env
+      SPARK_DAEMON_MEMORY: 512m
+    ports:
+      - "127.0.0.1:8080:8080"
+    mem_limit: 768m
+
+  spark-worker:
+    image: apache/spark:4.3.0-python3
+    container_name: spark-worker
+    hostname: spark-worker
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077",
+              "--cores", "4", "--memory", "2g"]
+    environment:
+      <<: *spark-env
+      SPARK_DAEMON_MEMORY: 256m
+      SPARK_WORKER_DIR: /tmp/spark-work
+    depends_on: [spark-master]
+    mem_limit: 2600m
+
+  # One-off driver container: docker compose ... run --rm spark-submit batch/clean.py
+  spark-submit:
+    image: apache/spark:4.3.0-python3
+    profiles: ["job"]
+    user: root
+    working_dir: /app
+    entrypoint: ["/opt/spark/bin/spark-submit", "--master", "spark://spark-master:7077",
+                 "--driver-memory", "768m", "--executor-memory", "1500m", "--total-executor-cores", "4",
+                 "--conf", "spark.sql.session.timeZone=UTC",
+                 "--conf", "spark.sql.shuffle.partitions=64",
+                 "--conf", "spark.hadoop.fs.defaultFS=hdfs://namenode:8020",
+                 "--conf", "spark.hadoop.dfs.replication=1",
+                 "--conf", "spark.jars.ivy=/tmp/ivy"]
+    environment:
+      ES_URL: http://elasticsearch:9200
+      HDFS_ROOT: hdfs://namenode:8020/rugpull
+      KAFKA_BOOTSTRAP: kafka:9092
+      PYTHONPATH: /app
+    volumes:
+      - ..:/app:ro
+      - ivy-cache:/tmp/ivy
+    mem_limit: 1200m
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.8
+    container_name: elasticsearch
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    mem_limit: 1800m
+
+  kafka:
+    image: apache/kafka:4.1.0
+    container_name: kafka
+    profiles: ["stream"]
+    ports:
+      - "127.0.0.1:9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_HOURS: 6
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+    mem_limit: 1g
+
+  kafka-init:
+    image: apache/kafka:4.1.0
+    profiles: ["stream"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./kafka/create_topics.sh:/create_topics.sh:ro
+    entrypoint: ["/bin/bash", "/create_topics.sh"]
+    restart: "no"
+
+volumes:
+  hdfs-name:
+  hdfs-data:
+  es-data:
+  kafka-data:
+  ivy-cache:
