@@ -1,0 +1,96 @@
+# Spark across two machines, main machine side. Used on top of the pilot, scale and multihost files (HDFS on two
+# machines), with one Spark worker here and one on the other machine (docker-compose.worker-remote.yml):
+#
+#   MS="docker compose -f compose/docker-compose.pilot.yml -f compose/docker-compose.scale.yml -f compose/docker-compose.multihost.yml -f compose/docker-compose.multihost-spark.yml"
+#   $MS up -d namenode datanode spark-master spark-worker elasticsearch      # no datanode2, no spark-worker2 here
+#   $MS run --rm --service-ports spark-submit <job.py> [args]                # --service-ports publishes the driver ports
+#
+# Every Spark process that others connect to binds and advertises one name (Spark has no separate advertised
+# address for masters, workers and executors). Each container gets its own name as hostname, so the name resolves
+# to the container itself there, and every other container maps it to the LAN address of the machine that runs it
+# (extra_hosts); the ports are published with the same numbers. Names and addresses come from compose/.env:
+#   SPARK_MASTER_HOST  master        7077 (RPC), 8080 (UI)                       this machine (NN_IP)
+#   SPARK_DRIVER_HOST  driver        7078 (RPC), 7076 (block manager), 4040 (UI) this machine (NN_IP)
+#   WORKER_A_HOST      worker here   7090 (RPC), 7079 (executor block manager), 8081 (UI)   NN_IP
+#   WORKER_B_HOST      other worker  same ports on the other machine                          DN2_IP
+# One executor per worker (2 cores of 2), so the executor block manager port 7079 is used once per machine.
+# Open these ports in the firewall of each machine, with the HDFS ports of docker-compose.multihost.yml.
+
+x-spark-conf: &spark-conf
+  - /opt/spark/bin/spark-submit
+  - --master
+  - spark://spark-master:7077
+  - --driver-memory
+  - 768m
+  - --executor-memory
+  - 1400m
+  - --executor-cores
+  - "2"
+  - --conf
+  - spark.sql.session.timeZone=UTC
+  - --conf
+  - spark.sql.shuffle.partitions=64
+  - --conf
+  - spark.hadoop.fs.defaultFS=hdfs://namenode:8020
+  - --conf
+  - spark.hadoop.dfs.replication=2
+  - --conf
+  - spark.hadoop.dfs.client.use.datanode.hostname=true
+  - --conf
+  - spark.jars.ivy=/tmp/ivy
+  - --conf
+  - spark.driver.host=${SPARK_DRIVER_HOST:-spark-d-host}
+  - --conf
+  - spark.driver.bindAddress=0.0.0.0
+  - --conf
+  - spark.driver.port=7078
+  - --conf
+  - spark.driver.blockManager.port=7076
+  - --conf
+  - spark.blockManager.port=7079
+  - --conf
+  - spark.port.maxRetries=0
+
+services:
+  spark-master:
+    hostname: ${SPARK_MASTER_HOST:-spark-m-host}
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master",
+              "--host", "${SPARK_MASTER_HOST:-spark-m-host}", "--port", "7077", "--webui-port", "8080"]
+    ports: !override
+      - "7077:7077"
+      - "8080:8080"
+    extra_hosts:
+      - "${SPARK_DRIVER_HOST:-spark-d-host}:${NN_IP:?set NN_IP in compose/.env}"
+      - "${WORKER_A_HOST:-spark-wa-host}:${NN_IP}"
+      - "${WORKER_B_HOST:-spark-wb-host}:${DN2_IP:?set DN2_IP in compose/.env}"
+
+  spark-worker:
+    hostname: ${WORKER_A_HOST:-spark-wa-host}
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker",
+              "spark://${SPARK_MASTER_HOST:-spark-m-host}:7077", "--host", "${WORKER_A_HOST:-spark-wa-host}",
+              "--port", "7090", "--webui-port", "8081", "--cores", "2", "--memory", "1800m"]
+    environment:
+      SPARK_LOCAL_HOSTNAME: ${WORKER_A_HOST:-spark-wa-host}
+    ports:
+      - "7090:7090"
+      - "7079:7079"
+      - "8081:8081"
+    extra_hosts:
+      - "${SPARK_MASTER_HOST:-spark-m-host}:${NN_IP}"
+      - "${SPARK_DRIVER_HOST:-spark-d-host}:${NN_IP}"
+      - "${WORKER_B_HOST:-spark-wb-host}:${DN2_IP}"
+      - "${NN_HOST:?set NN_HOST in compose/.env}:${NN_IP}"
+      - "${DN2_HOST:?set DN2_HOST in compose/.env}:${DN2_IP}"
+
+  spark-submit:
+    entrypoint: *spark-conf
+    ports:
+      - "7078:7078"
+      - "7076:7076"
+      - "4040:4040"
+    extra_hosts:
+      - "${SPARK_MASTER_HOST:-spark-m-host}:${NN_IP}"
+      - "${WORKER_A_HOST:-spark-wa-host}:${NN_IP}"
+      - "${WORKER_B_HOST:-spark-wb-host}:${DN2_IP}"
+      - "${NN_HOST}:${NN_IP}"
+      - "${DN2_HOST}:${DN2_IP}"

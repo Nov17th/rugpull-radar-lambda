@@ -1,0 +1,36 @@
+# Spark worker on the other machine, joining the master started with docker-compose.multihost-spark.yml. Run it
+# together with the remote datanode, so executors here read their HDFS blocks locally when they can:
+#
+#   R="docker compose -f compose/docker-compose.datanode-remote.yml -f compose/docker-compose.worker-remote.yml"
+#   $R up -d
+#   $R logs -f spark-worker-b          # "Successfully registered with master spark://<SPARK_MASTER_HOST>:7077"
+#
+# Names and addresses come from compose/.env (the same file as on the main machine). Ports published on the LAN:
+# 7090 (worker RPC), 7079 (executor block manager), 8081 (worker UI). The executor reaches the driver at
+# SPARK_DRIVER_HOST:7078 and 7076, HDFS at namenode:8020 (mapped to NN_IP) and the datanodes by their names.
+
+services:
+  spark-worker-b:
+    image: apache/spark:4.3.0-python3
+    container_name: spark-worker-b
+    hostname: ${WORKER_B_HOST:-spark-wb-host}
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker",
+              "spark://${SPARK_MASTER_HOST:-spark-m-host}:7077", "--host", "${WORKER_B_HOST:-spark-wb-host}",
+              "--port", "7090", "--webui-port", "8081", "--cores", "2", "--memory", "1800m"]
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+      SPARK_DAEMON_MEMORY: 256m
+      SPARK_WORKER_DIR: /tmp/spark-work
+      SPARK_LOCAL_HOSTNAME: ${WORKER_B_HOST:-spark-wb-host}
+    ports:
+      - "7090:7090"
+      - "7079:7079"
+      - "8081:8081"
+    extra_hosts:
+      - "namenode:${NN_IP:?set NN_IP in compose/.env}"
+      - "${SPARK_MASTER_HOST:-spark-m-host}:${NN_IP}"
+      - "${SPARK_DRIVER_HOST:-spark-d-host}:${NN_IP}"
+      - "${WORKER_A_HOST:-spark-wa-host}:${NN_IP}"
+      - "${NN_HOST:?set NN_HOST in compose/.env}:${NN_IP}"
+      - "${DN2_HOST:?set DN2_HOST in compose/.env}:${DN2_IP:?set DN2_IP in compose/.env}"
+    mem_limit: 2300m

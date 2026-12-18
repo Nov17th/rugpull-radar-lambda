@@ -99,3 +99,47 @@ Checked on the namenode machine alone: the datanode registers as `NN_HOST`, a 64
 through that name has the same checksum, and Spark reads and writes HDFS through it. Files keep replication 2, so
 when the second datanode joins, the namenode copies every under-replicated block to it over the LAN; lower the
 replication of existing data first (`hdfs dfs -setrep -R 1 /rugpull`) unless that copy is wanted.
+
+## Datanode failure test (`docker-compose.failtest.yml`, `bench/datanode_failure.sh`)
+
+The failtest file adds a spare `datanode3` to the scale stack. With two datanodes and replication 2, a stopped
+datanode leaves one replica of every block and nowhere to put the second, so re-replication cannot be measured;
+with three, the namenode copies the lost replicas to the spare once the stopped node is declared dead.
+
+```bash
+F="docker compose -f compose/docker-compose.pilot.yml -f compose/docker-compose.scale.yml -f compose/docker-compose.failtest.yml"
+$F up -d namenode datanode datanode2 datanode3
+bash bench/datanode_failure.sh /rugpull/clean/trades/dt=2026-08-16    # or no argument: a generated 1 GB file
+```
+
+Steps, one `BENCH` line each (also in `bench/results.jsonl` and the Elasticsearch index `bench-datanode-failure`):
+`baseline` (read every byte, md5, time), `read_fail` (the same read with `datanode2` stopped 3 s in; the md5 must
+match), `dead` (time until the namenode declares it dead), `rereplicate` (time until `fsck` reports no
+under-replicated block; recorded as skipped without the spare), `rejoin` (restarted: time until it is live and no
+block is under- or over-replicated). `VICTIM=datanode` stops the other one.
+
+## Spark on two machines (`docker-compose.multihost-spark.yml`, `docker-compose.worker-remote.yml`)
+
+Extends the two-machine HDFS above with a Spark worker on the other machine, so batch jobs can be timed on one and
+two machines. The main machine runs master, driver and one worker (`spark-worker`, 2 cores); the other machine runs
+`spark-worker-b` (2 cores) next to its datanode. Spark has no separate advertised address for masters, workers and
+executors, so every Spark process gets its own name in `compose/.env` (`SPARK_MASTER_HOST`, `SPARK_DRIVER_HOST`,
+`WORKER_A_HOST`, `WORKER_B_HOST`): the container's hostname, so the name resolves to the container itself there, and
+mapped to its machine's LAN address in every other container (`extra_hosts`). Ports are fixed and published with the
+same numbers: master 7077 and 8080; driver 7078, 7076 (block manager) and 4040; each worker 7090, 7079 (executor
+block manager) and 8081. Open them, with the HDFS ports, in the firewall of each machine.
+
+```bash
+# main machine (NN_IP)
+MS="docker compose -f compose/docker-compose.pilot.yml -f compose/docker-compose.scale.yml -f compose/docker-compose.multihost.yml -f compose/docker-compose.multihost-spark.yml"
+$MS up -d namenode datanode spark-master spark-worker elasticsearch
+# other machine (DN2_IP), same compose/.env
+docker compose -f compose/docker-compose.datanode-remote.yml -f compose/docker-compose.worker-remote.yml up -d
+# main machine: both workers in the master UI (http://NN_IP:8080), then
+$MS run --rm --service-ports spark-submit bench/cluster_smoke.py
+```
+
+`bench/cluster_smoke.py` prints the tasks run per worker host and writes and reads a 20 M-row table on HDFS with a
+shuffle between executors. For a one-machine baseline with the same files, stop `spark-worker-b` on the other
+machine; for the scale overlay's two local workers, use the scale stack without the multihost files (the ports of
+`spark-worker2` would clash with `spark-worker`).

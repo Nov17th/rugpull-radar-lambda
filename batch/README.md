@@ -48,3 +48,32 @@ speed layer; tests in `tests/` (see `tests/README.md`). `batch/train_score.py` t
 | compare_ref | 240 s | 710,921 tokens: 0 differences in label, exclude, exclude_base, drained_1h, last_1h, gaps and counts |
 
 Peak RAM of all containers during the batch steps: 5.7 GiB.
+
+## MLlib GBT on the full feature table (`batch/gbt.py`, `batch/train_gbt.py`)
+
+The main MLlib model: one GBT per checkpoint (0, 30, 60, 300 s) on `features_<t>s.parquet`, the feature table of the
+Web Mining GBT (37 features after dropping `drained_now` and adding `real_sol_frac`; open, non-excluded tokens only;
+missing values -> -1, since MLlib trees do not accept NaN; a token with trades and no reserve value stops the job).
+`batch/model.py` stays the six-feature model of the speed pilot.
+
+Training follows the Web Mining GBT: early stopping on the last train day (20 Aug, `validationIndicatorCol`), then a
+refit on 15-20 Aug with that number of trees; maxDepth {4, 5} x stepSize {0.05, 0.1} x class weight {none, balanced}
+chosen on validation PR-AUC (22-23 Aug) with seed 0; seeds 0, 1, 2. Rows are hash-partitioned by mint into a fixed
+number of partitions before fitting (as in `batch/model.py`), so the model does not depend on the number of workers.
+Each saved model is a PipelineModel (feature preparation, VectorAssembler, GBT): `models/mllib/<run>/<t>s_s<seed>`.
+Scores of the validation and development test tokens go to `models/mllib/<run>/preds_<t>s` in the Web Mining
+prediction format, so the shared `evaluate.py` of the graph repo scores both GBTs the same way.
+
+```bash
+# feature tables of the graph repo into HDFS (copied to data/pilot/wm_features/ first, mounted at /staging)
+docker exec namenode hdfs dfs -mkdir -p /rugpull/curated
+docker exec namenode hdfs dfs -put -f /staging/wm_features /rugpull/curated/
+$C run --rm spark-submit batch/train_gbt.py --tag pilot              # all checkpoints, ~1 h on 4 cores
+bash batch/fetch_mllib.sh mllib_gbt_pilot                            # -> experiments/mllib/*.parquet, *.json
+# 22 Dec only: score the final test set with the saved models, no retraining
+$C run --rm spark-submit batch/train_gbt.py --load mllib_gbt_std --tag final --unlock-test
+```
+
+`FEATURES_DIR` and `MLLIB_DIR` override the input and output paths; without spark-submit the job runs on a local
+Spark (`PYTHONPATH=. python batch/train_gbt.py`, file:/// paths allowed). Each checkpoint writes one `BENCH` line
+(job `mllib_gbt`: seconds, grid seconds, train rows, executors, cores) for the scaling runs.
