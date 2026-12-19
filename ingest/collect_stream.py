@@ -48,8 +48,9 @@ def borsh_str(p, o):
 
 
 def parse_create(p):
-    """CreateEvent: name, symbol, uri, then mint, bonding_curve, user (signer), creator, timestamp, four
-    reserves, token_program, is_mayhem_mode, is_cashback_enabled, quote_mint, ..."""
+    """CreateEvent: name, symbol, uri, then mint, bonding_curve, user (signer), creator, timestamp, virtual token
+    and SOL reserves, real token reserves, total supply, token_program, is_mayhem_mode, is_cashback_enabled,
+    quote_mint, ..."""
     name, o = borsh_str(p, 0)
     sym, o = borsh_str(p, o)
     uri, o = borsh_str(p, o)
@@ -57,6 +58,8 @@ def parse_create(p):
          "bonding_curve": pk(p[o + 32:o + 64]), "user": pk(p[o + 64:o + 96]), "creator": pk(p[o + 96:o + 128])}
     if len(p) >= o + 136:
         d["ts"] = struct.unpack_from("<q", p, o + 128)[0]
+    if len(p) >= o + 152:
+        d["v_sol"] = struct.unpack_from("<Q", p, o + 144)[0] / 1e9   # virtual SOL reserves at creation
     if len(p) >= o + 234:
         d["mayhem"] = bool(p[o + 200])               # is_mayhem_mode on chain
         d["quote_mint"] = pk(p[o + 202:o + 234])

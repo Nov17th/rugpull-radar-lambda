@@ -24,7 +24,7 @@ Output: hourly JSONL files in `create/`, `trade/`, `complete/`, `meta/` and `gap
 
 | Kind | Fields |
 |---|---|
-| create | `mint`, `name`, `symbol`, `uri`, `bonding_curve`, `user` (wallet that signed), `creator`, `ts`, `mayhem` (`is_mayhem_mode` on chain), `quote_mint`, `sig`, `slot`, `seen_at` |
+| create | `mint`, `name`, `symbol`, `uri`, `bonding_curve`, `user` (wallet that signed), `creator`, `ts`, `mayhem` (`is_mayhem_mode` on chain), `v_sol` (virtual SOL reserves at creation), `quote_mint`, `sig`, `slot`, `seen_at` |
 | trade | `mint`, `user`, `is_buy`, `sol`, `token_amount`, `v_sol`, `v_tok`, `real_sol`, `real_tok`, `ts`, `quote_mint`, `quote_amount`, `real_quote`, `sig`, `slot`, `seen_at` |
 | complete | `mint`, `user`, `bonding_curve`, `ts`, `quote_mint`, `sig`, `slot`, `seen_at` |
 | meta | `mint`, `uri`, `ok`, `meta` (the JSON document), `attempt`, `via`, `delay_s`, `fetched_at`; `image_ok` with `--check-image`; `errors` when every attempt failed |
@@ -33,6 +33,8 @@ Output: hourly JSONL files in `create/`, `trade/`, `complete/`, `meta/` and `gap
 `user` and `creator` of a create differ when a token is launched for another wallet.
 
 A token is priced in SOL when its `quote_mint` is `11111111111111111111111111111111` (the all-zero key). Some tokens are priced in another token, such as USDC or PUMP. Their trades have `sol`, `v_sol` and `real_sol` equal to 0; the amounts are in `quote_amount` and `real_quote`, in the base units of `quote_mint`.
+
+The history dataset has no `quote_mint`, so the batch layer keeps a token only when its virtual SOL reserves at creation are 30 SOL (`docs/CONVENTIONS.md`, Quote currency). Create records carry that value as `v_sol`, so the speed layer can apply the same rule.
 
 Metadata is fetched when a token is first seen and retried after 1, 5 and 30 minutes.
 

@@ -32,7 +32,7 @@ EVENTS = """
 WITH
 cr AS (
     SELECT mint, slot, tx_index, signature, bonding_curve, creator, tx_signer, token_name, symbol, uri,
-           is_mayhem_mode, epoch(block_time)::BIGINT AS ts,
+           is_mayhem_mode, virtual_sol_reserves, epoch(block_time)::BIGINT AS ts,
            parse_filename(filename, true) AS src_file, file_row_number AS src_row
     FROM read_parquet('{src}/**/create/*.parquet', filename = true, file_row_number = true)
     WHERE block_time >= to_timestamp({start}) AND block_time < to_timestamp({end})
@@ -54,8 +54,9 @@ gr AS (
 ev AS (
     SELECT 'create' AS kind, ts, slot, tx_index, src_file, src_row, mint, signature AS sig, tx_signer AS "user",
            creator, bonding_curve, token_name AS name, symbol, uri, is_mayhem_mode AS mayhem,
-           NULL::BOOLEAN AS is_buy, NULL::DOUBLE AS sol, NULL::BIGINT AS token_amount, NULL::DOUBLE AS v_sol,
-           NULL::BIGINT AS v_tok, NULL::DOUBLE AS real_sol, NULL::BIGINT AS real_tok
+           NULL::BOOLEAN AS is_buy, NULL::DOUBLE AS sol, NULL::BIGINT AS token_amount,
+           virtual_sol_reserves / 1e9 AS v_sol, NULL::BIGINT AS v_tok, NULL::DOUBLE AS real_sol,
+           NULL::BIGINT AS real_tok
     FROM cr
     UNION ALL
     SELECT 'trade', ts, slot, tx_index, src_file, src_row, mint, signature, trade_user, NULL, NULL, NULL, NULL,
@@ -78,7 +79,7 @@ def record(r):
             "tx_index": r["tx_index"]}
     if r["kind"] == "create":
         base.update(name=r["name"], symbol=r["symbol"], uri=r["uri"], bonding_curve=r["bonding_curve"],
-                    user=r["user"], creator=r["creator"], mayhem=r["mayhem"])
+                    user=r["user"], creator=r["creator"], mayhem=r["mayhem"], v_sol=r["v_sol"])
     elif r["kind"] == "trade":
         base.update(user=r["user"], is_buy=r["is_buy"], sol=r["sol"], token_amount=r["token_amount"],
                     v_sol=r["v_sol"], v_tok=r["v_tok"], real_sol=r["real_sol"], real_tok=r["real_tok"],
