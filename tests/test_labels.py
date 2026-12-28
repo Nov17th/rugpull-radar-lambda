@@ -1,4 +1,4 @@
-"""Label and exclusion (step 1b-2), docs/CONVENTIONS.md with the graph repo's 0.1 SOL floor and gap rules.
+"""Label and exclusion, docs/CONVENTIONS.md with the graph repo's 0.1 SOL floor and gap rules.
 
 survive = graduated within 24 h, or (not drained in hour 1 and hours 1-24 hold >= 5 trades from >= 3 wallets
 other than the creator and the 24 h peak real SOL >= 0.1). Drained = last trade of [0, 3600] s holds

@@ -14,6 +14,12 @@ TRADE_KEYS = ["mint", "wallet", "slot", "tx_index", "is_buy", "sol"]
 BIG_TXI = 2147483647
 
 
+def sol_sum(cond: Column) -> Column:
+    """Sum of sol over the rows where cond holds, added in lamports (docs/CONVENTIONS.md, Sums), so the total does not
+    depend on the order of additions or on the number of workers. 0 when no row matches."""
+    return F.sum(F.when(cond, F.round(F.col("sol") * 1e9).cast("long")).otherwise(F.lit(0).cast("long"))) / 1e9
+
+
 def trade_order() -> Column:
     """Order of trades within a token, as the graph repo's trade_ord: (slot, tx_index with NULL last, source file,
     row in the source file). Several trades can share (slot, tx_index); the source position breaks the tie."""
@@ -92,8 +98,8 @@ def label_tokens(tok: DataFrame, grad: DataFrame, tr: DataFrame, gaps: DataFrame
         F.count(F.when(in1h, 1)).alias("n_trades_1h"),
         F.max(F.when(in1h, F.col("real_sol"))).alias("peak_1h"),
         F.max(F.when(in1h, F.struct(trade_order().alias("o"), F.col("real_sol").alias("v")))).alias("last1h"),
-        F.sum(F.when(F.col("is_buy"), F.col("sol"))).alias("buy_sol_24h"),
-        F.sum(F.when(~F.col("is_buy"), F.col("sol"))).alias("sell_sol_24h"),
+        sol_sum(F.col("is_buy")).alias("buy_sol_24h"),
+        sol_sum(~F.col("is_buy")).alias("sell_sol_24h"),
     ).withColumn("last_1h", F.col("last1h.v")).drop("last1h")
     if "c_vsol" not in tok.columns:
         raise ValueError("tokens need c_vsol (virtual_sol_reserves at creation) for the quote exclusion")
@@ -144,8 +150,8 @@ def checkpoint_features(ev: DataFrame, checkpoints=(30, 60), watermark: str | No
     keys = ["mint", "checkpoint", "due", "created_ts"] + ([time_col] if time_col else [])
     g = x.groupBy(*keys).agg(
         F.count(F.when(trade, 1)).alias("n_trades"), F.collect_set(F.when(trade, F.col("wallet"))).alias("wallets"),
-        F.sum(F.when(trade & F.col("is_buy"), F.col("sol")).otherwise(0.0)).alias("buy_sol"),
-        F.sum(F.when(trade & ~F.col("is_buy"), F.col("sol")).otherwise(0.0)).alias("sell_sol"),
+        sol_sum(trade & F.col("is_buy")).alias("buy_sol"),
+        sol_sum(trade & ~F.col("is_buy")).alias("sell_sol"),
         F.max(F.when(trade, F.struct(trade_order().alias("o"), F.col("real_sol").alias("v")))).alias("last"),
         F.max(F.when(trade, F.col("real_sol"))).alias("real_sol_max"),
         F.count(F.when(F.col("kind") == "complete", 1)).alias("n_complete"), F.max("sent_ms").alias("last_sent_ms"))

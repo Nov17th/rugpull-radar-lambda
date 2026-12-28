@@ -1,14 +1,16 @@
-"""GBT on the full checkpoint feature table (features_<t>s, the same table as the Web Mining GBT), one model per
+"""GBT on the full checkpoint feature table (features_<t>s, the same table as the graph repo's GBT), one model per
 checkpoint. batch/model.py is the smaller model on the six speed-layer features; this one is the main MLlib model.
 
 The saved object is a Spark ML PipelineModel: SQLTransformer (real_sol_frac, missing values) -> VectorAssembler ->
 GBTClassifier, so training and any later scoring prepare features the same way. Spark ML is driven through the JVM
 (py4j), as in batch/model.py, because the apache/spark image has no numpy.
 
-Rules shared with the Web Mining GBT (rugpull-radar-graph src/models/gbt.py):
+Rules shared with the graph repo's GBT (rugpull-radar-graph src/models/gbt.py):
 - only tokens open at t and not excluded are used (open_t = 1, exclude = false); tokens not priced in SOL and tokens
   hit by a data gap carry exclude = true in the feature table;
 - drained_now is dropped; real_sol_frac = real_sol_now / real_sol_max is added (missing when real_sol_max = 0);
+- the history columns come in two versions; the *_ambgood ones are dropped, as in the graph repo's default
+  (--amb drop), so a model never sees both;
 - a token with trades but no reserve value stops the batch job (the speed layer leaves it unscored instead).
 MLlib trees do not accept NaN, unlike sklearn's HistGradientBoosting, so a missing value becomes -1. No feature is
 negative, so -1 stays apart from every real value.
@@ -19,6 +21,7 @@ from batch.model import _arr, _wrap
 
 ID_COLS = ["mint", "creator", "created_ts", "label", "exclude", "is_new_creator", "outcome_ts", "open_t"]
 DROP_FEATURES = ["drained_now"]
+AMB_SUFFIX = "_ambgood"   # second version of the history columns (graph repo --amb good), not used
 NON_FEATURES = set(ID_COLS) | set(DROP_FEATURES) | {"split", "label_d", "is_stop"}
 MISSING = -1.0
 DERIVED = {"real_sol_frac": "real_sol_now / CASE WHEN real_sol_max > 0 THEN real_sol_max END"}
@@ -48,7 +51,8 @@ def check_reserve(df: DataFrame, what: str) -> None:
 
 
 def feature_cols(df: DataFrame) -> list[str]:
-    cols = [c for c in df.columns if c not in NON_FEATURES and not c.startswith("score")]
+    cols = [c for c in df.columns
+            if c not in NON_FEATURES and not c.startswith("score") and not c.endswith(AMB_SUFFIX)]
     for name in DERIVED:
         if name not in cols and {"real_sol_now", "real_sol_max"} <= set(df.columns):
             cols.append(name)

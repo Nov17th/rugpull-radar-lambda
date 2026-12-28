@@ -1,11 +1,10 @@
-"""Scoring (step 1b-4): a GBT trained in batch, saved and loaded again, gives the same score to a token whether
+"""Scoring: a GBT trained in batch, saved and loaded again, gives the same score to a token whether
 the features come from the static batch path or from the streaming path (|difference| <= 1e-6).
 Only open tokens (open_t = 1) get a score; closed tokens keep a null score.
 """
 import json
 import os
 import random
-import time
 import unittest
 
 from pyspark.sql import functions as F

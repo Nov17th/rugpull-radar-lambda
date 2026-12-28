@@ -1,4 +1,4 @@
-"""Serving index (step 1b-5): one Elasticsearch document per mint holds the batch part (label, exclusion, creator
+"""Serving index: one Elasticsearch document per mint holds the batch part (label, exclusion, creator
 history) and the stream part (latest score per checkpoint). Neither writer may erase the other's fields, in either
 order, and a late lower checkpoint must not replace the latest score.
 

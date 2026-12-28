@@ -1,4 +1,4 @@
-"""Trade order and de-duplication (step 1b-1).
+"""Trade order and de-duplication.
 
 Order within a token = (slot, tx_index with NULL last, src_file, src_row), as in the graph repo
 (src/config.py trade_ord). Duplicates (same mint, wallet, slot, tx_index, is_buy, sol) keep the values of the
@@ -6,8 +6,6 @@ first copy by (src_file, src_row).
 """
 import os
 import unittest
-
-from pyspark.sql import functions as F
 
 from batch import core
 from tests.sparkutil import TRADE_DDL, TempDir, spark, write_trade_file

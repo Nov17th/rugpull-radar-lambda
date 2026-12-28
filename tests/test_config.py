@@ -1,4 +1,4 @@
-"""Constants come from common/config.py (step 1c-2): changing a value there changes the result.
+"""Constants come from common/config.py : changing a value there changes the result.
 
 batch/core.py reads common.config when a function runs (not copies made at import), so a patched value must
 change the label, exclusion, history or open_t of a token built to sit on that rule's boundary.

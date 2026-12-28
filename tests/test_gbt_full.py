@@ -1,10 +1,10 @@
 """Full-feature MLlib GBT (batch/gbt.py, batch/train_gbt.py) and the final-test lock (common/lock.py).
 
 Feature preparation: real_sol_frac and missing values (-1, never NaN), excluded and closed tokens dropped,
-drained_now dropped. A token with trades but no reserve value stops the batch job. Training with early stopping
-on an indicator column and class weights; a saved and loaded model gives the same scores; the fixed row layout
-makes the model independent of the input partitioning. The lock stops any range touching the final test set
-without --unlock-test, and before TEST_UNLOCK.
+drained_now and the *_ambgood history columns dropped. A token with trades but no reserve value stops the batch
+job. Training with early stopping on an indicator column and class weights; a saved and loaded model gives the same
+scores; the fixed row layout makes the model independent of the input partitioning. The lock stops any range
+touching the final test set without --unlock-test, and before TEST_UNLOCK.
 """
 import math
 import os
@@ -51,6 +51,13 @@ class Prep(unittest.TestCase):
         self.assertEqual(out["b"].f_real_sol_frac, -1.0)
         self.assertEqual(out["b"].f_cr_gap_s, 5.0)
         self.assertFalse(any(math.isnan(v) for r in out.values() for k, v in r.asDict().items() if k.startswith("f_")))
+
+    def test_ambgood_columns_dropped(self):
+        df = spark().createDataFrame([("a", False, 1, 1, 0, 3, 2, 2.0, 4.0, 1.0, 0, 3, 4)],
+                                     DDL + ", cr_prev_surv long, cr_prev_surv_ambgood long")
+        cols = gbt.feature_cols(df)
+        self.assertIn("cr_prev_surv", cols)
+        self.assertNotIn("cr_prev_surv_ambgood", cols)
 
     def test_missing_reserve_stops(self):
         df = spark().createDataFrame([("a", 2, None, 3.0), ("b", 0, None, None)],

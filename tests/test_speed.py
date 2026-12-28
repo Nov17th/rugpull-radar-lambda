@@ -1,4 +1,4 @@
-"""Speed-layer checkpoint features (step 1b-3).
+"""Speed-layer checkpoint features.
 
 - Features at t use only trades with offset_s <= t (a trade at exactly t counts, one at t + 1 does not).
 - open_t = (not graduated by created_ts + t) and (real_sol_max = 0 or real_sol_now > 1% of real_sol_max);

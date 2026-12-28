@@ -1,4 +1,4 @@
-"""Two rules agreed in the graph repo (step 1c-4).
+"""Two rules shared with the graph repo: trade order by HF source row, and tokens not priced in SOL.
 
 a. Trade order key src_row = hf_row, the row of the trade in the original HF file (built files keep the source
    file's name). Labels must not depend on how intermediate files were written: two copies of the same data with

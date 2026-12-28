@@ -1,8 +1,9 @@
 """Streaming pilot: two Structured Streaming queries in one Spark application.
 
-1. Kafka -> HDFS raw (3f): pump.create, pump.trade, pump.complete as they arrive, written to
-   raw/stream/<topic>/ as parquet partitioned by event hour (UTC); checkpoints on HDFS.
-2. Speed layer (3g): batch/core.py checkpoint_features on trades and graduations (pump.complete) for
+1. Kafka -> HDFS raw: pump.create, pump.trade, pump.complete, pump.meta and pump.gaps as they arrive, written to
+   raw/stream/<topic>/ as parquet partitioned by event hour (UTC; ts, or fetched_at for metadata); checkpoints on
+   HDFS.
+2. Speed layer: batch/core.py checkpoint_features on trades and graduations (pump.complete) for
    t in (30, 60): n_trades, n_wallets, buy_sol, sell_sol, real_sol_now (last trade by slot, tx_index, source
    file, source row), real_sol_max and open_t (not graduated by created_ts + t and the curve above 1% of its
    peak). A row is emitted once the event-time watermark passes created_ts + t (delay 90 s).
@@ -21,7 +22,7 @@ import sys
 import time
 import urllib.request
 
-from pyspark.sql import SparkSession, functions as F, types as T
+from pyspark.sql import SparkSession, functions as F
 
 from batch import core, model
 from speed import events, progress
@@ -83,7 +84,8 @@ def main() -> None:
     MODELS.update({t: model.load(spark, f"{ROOT}/models/gbt_{t}") for t in CPS})
 
     src = (spark.readStream.format("kafka").option("kafka.bootstrap.servers", BOOT)
-           .option("subscribe", "pump.create,pump.trade,pump.complete,pump.gaps").option("startingOffsets", "latest")
+           .option("subscribe", "pump.create,pump.trade,pump.complete,pump.meta,pump.gaps")
+           .option("startingOffsets", "latest")
            .option("maxOffsetsPerTrigger", 200000).load())
 
     # 1. Kafka -> HDFS raw, by event hour
@@ -91,7 +93,8 @@ def main() -> None:
                       F.col("value").cast("string").alias("json"), F.col("timestamp").alias("kafka_ts"))
            .withColumn("event_ts", F.coalesce(F.get_json_object("json", "$.ts"), F.get_json_object("json", "$.to"),
                                               F.get_json_object("json", "$.created_ts"),
-                                              F.get_json_object("json", "$.graduated_ts")).cast("long"))
+                                              F.get_json_object("json", "$.graduated_ts"),
+                                              F.get_json_object("json", "$.fetched_at")).cast("double").cast("long"))
            .withColumn("hour", F.date_format(F.timestamp_seconds("event_ts"), "yyyy-MM-dd-HH")))
     q_raw = (raw.writeStream.queryName("raw").format("parquet").partitionBy("topic", "hour")
              .option("path", f"{ROOT}/raw/stream{RAW_RUN}")

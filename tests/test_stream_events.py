@@ -1,10 +1,11 @@
-"""Speed-layer input in the live record format of ingest/replay_stream.py (step 1c-3).
+"""Speed-layer input in the live record format of ingest/replay_stream.py.
 
 Records carry no created_ts, offset_s or source position. The speed layer joins trades and graduations to their
 create by mint (stream-stream join with watermarks) and breaks (slot, tx_index) ties by arrival order in Kafka
 (partition, offset): the replay sends ties in HF source order and keys every record of a mint to one partition,
 so this equals the batch order (slot, tx_index NULL last, src_file, src_row). On a live stream there is no
-HF row and arrival order is the order. pump.gaps records are parsed but do not change features.
+HF row and arrival order is the order. pump.gaps records are parsed but do not change features. A token whose
+create carries v_sol other than 30 SOL (not priced in SOL) gets no features; one with 30 SOL or no v_sol does.
 """
 import json
 import os
@@ -18,9 +19,12 @@ from tests.sparkutil import TempDir, spark
 C = 6_000_000
 
 
-def create(m, ts):
-    return {"mint": m, "ts": ts, "quote_mint": None, "sig": "s", "slot": ts, "tx_index": 0, "name": m, "symbol": m,
-            "uri": "", "bonding_curve": "bc", "user": "cr", "creator": "cr", "mayhem": False, "seen_at": 1.0}
+def create(m, ts, v_sol=None):
+    rec = {"mint": m, "ts": ts, "quote_mint": None, "sig": "s", "slot": ts, "tx_index": 0, "name": m, "symbol": m,
+           "uri": "", "bonding_curve": "bc", "user": "cr", "creator": "cr", "mayhem": False, "seen_at": 1.0}
+    if v_sol is not None:
+        rec["v_sol"] = v_sol
+    return rec
 
 
 def trade(m, ts, user, is_buy, sol, real, slot=None, txi=0):
@@ -75,6 +79,14 @@ class StreamEvents(unittest.TestCase):
         self.assertEqual(t30.open_t, 0)
         self.assertEqual((t60.n_trades, t60.open_t), (4, 1))
         self.assertEqual((r[("GR", 30)].open_t, r[("GR", 30)].n_trades), (0, 1))
+
+    def test_non_sol_token_dropped(self):
+        sent = [("pump.create", create("SOLT", C, v_sol=30.0)), ("pump.create", create("USDC", C, v_sol=4.292)),
+                ("pump.trade", trade("SOLT", C + 1, "a", True, 1.0, 1.0)),
+                ("pump.trade", trade("USDC", C + 1, "a", True, 0.0, 0.0))]
+        df = spark().createDataFrame(kafka_rows(sent), events.KAFKA_DDL)
+        mints = {x.mint for x in core.checkpoint_features(events.speed_events(df)).collect()}
+        self.assertEqual(mints, {"SOLT"})
 
     def test_gaps_parsed(self):
         df = spark().createDataFrame(kafka_rows(SENT), events.KAFKA_DDL)

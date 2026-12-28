@@ -1,4 +1,4 @@
-"""Batch curated: clean/ -> curated/tokens (pilot, one row per token created 10-31 Aug).
+"""Batch curated: clean/ -> curated/tokens (pilot, one row per token in clean/creates).
 
 Label and exclusion: batch/core.py label_tokens (docs/CONVENTIONS.md, constants in common/config.py):
 exclude = graduated within 5 s, or 24 h window past the end of the trade data, or not priced in SOL

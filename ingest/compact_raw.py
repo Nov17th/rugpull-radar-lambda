@@ -8,8 +8,9 @@ changed (the raw zone is never edited); readers of past hours use the compacted 
 
 The stream output is read through its root, so Spark follows the file sink's commit log (_spark_metadata) and
 never reads files of an unfinished micro-batch. Only the hours being compacted are overwritten (dynamic partition
-overwrite), so a second run gives the same result. An hour is closed when a later event hour exists and at least
---keep-open hours follow it (event time; a replay at x60 closes an hour every minute of wall time).
+overwrite), so a second run gives the same result. An hour is closed once at least --keep-open later event hours
+exist. The default 2 waits one whole hour, so rows that reach Kafka late on another partition are in. Hours are
+event time: a replay at x60 closes one every minute of wall time.
 
   spark-submit ingest/compact_raw.py                       # every closed hour not compacted yet
   spark-submit ingest/compact_raw.py --hours 2026-08-16-12 2026-08-16-13 --force
@@ -26,7 +27,7 @@ RAW_RUN = os.environ.get("RAW_RUN", "")
 JOB = "compact_raw"
 
 
-def compact(spark, src: str, dst: str, hours: list[str] | None = None, keep_open: int = 1, force: bool = False,
+def compact(spark, src: str, dst: str, hours: list[str] | None = None, keep_open: int = 2, force: bool = False,
             run_id: str | None = None) -> list[dict]:
     """Compact the given hours (default: closed hours not yet in dst). Returns one summary per hour."""
     run_id = run_id or bench.new_run_id(JOB)
@@ -78,7 +79,7 @@ def compact(spark, src: str, dst: str, hours: list[str] | None = None, keep_open
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--hours", nargs="+", help="event hours yyyy-MM-dd-HH (default: closed hours)")
-    ap.add_argument("--keep-open", type=int, default=1, help="newest event hours left alone (default 1)")
+    ap.add_argument("--keep-open", type=int, default=2, help="newest event hours left alone (default 2)")
     ap.add_argument("--force", action="store_true", help="compact hours already in the compacted copy again")
     ap.add_argument("--src", default=f"{ROOT}/raw/stream{RAW_RUN}")
     ap.add_argument("--dst", default=f"{ROOT}/raw/stream_compact{RAW_RUN}")

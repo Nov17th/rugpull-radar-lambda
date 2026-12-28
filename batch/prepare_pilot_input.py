@@ -1,6 +1,6 @@
 """Prepare the pilot input on the host (development days only: tokens created 10-27 Aug 2026).
 
-Inputs come from the graph repo's processed data (tv3-data):
+Inputs come from the graph repo's processed data:
   --src    data/processed with creates.parquet, graduates.parquet, data_gaps.csv and a trade folder whose files
            keep their HF source names and carry hf_row (row in the HF source file, the last key of the trade order)
   --trades name of that trade folder under --src (default trades_t4)

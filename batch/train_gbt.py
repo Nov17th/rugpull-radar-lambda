@@ -5,16 +5,17 @@ Train mode (default), per checkpoint t:
   1. read FEATURES_DIR/features_<t>s.parquet, keep open, non-excluded tokens; stop if a token with trades has no
      reserve value;
   2. early stopping on the last train day (20 Aug): trees are fitted on 15-19 Aug and MLlib keeps the number of trees
-     with the lowest loss on 20 Aug (validationIndicatorCol), as the Web Mining GBT does;
+     with the lowest loss on 20 Aug (validationIndicatorCol), as the graph repo's GBT does;
   3. grid (maxDepth x stepSize x class weight) chosen on validation PR-AUC (22-23 Aug) with the first seed;
   4. per seed: early-stopped fit, then refit on all of 15-20 Aug with that number of trees;
   5. models to OUT/<name>/<t>s_s<seed>, scores of the validation and development test tokens to OUT/<name>/preds_<t>s
-     (one parquet file, Web Mining prediction format: mint, created_ts, label, is_new_creator, open_t, split,
+     (one parquet file, the graph repo's prediction format: mint, created_ts, label, is_new_creator, open_t, split,
      score_s<seed>...), so the shared evaluate.py scores MLlib and the single-machine GBT alike; run summary to
      OUT/<name>/summary.json.
 Score mode (--load NAME): score --score (default: the final test set) with the models of the run NAME, without
-retraining; validation rows are copied from that run so the MCC threshold is chosen on them. The final test set
-needs --unlock-test and only opens on TEST_UNLOCK.
+retraining; validation rows are copied from that run so the MCC threshold is chosen on them, and a short
+summary.json is written next to the scores (batch/fetch_mllib.sh needs it). The final test set needs --unlock-test
+and only opens on TEST_UNLOCK.
 
   spark-submit batch/train_gbt.py --tag pilot
   spark-submit batch/train_gbt.py --tag std --checkpoints 30 60
@@ -37,8 +38,8 @@ from common.lock import range_ts, require_unlock
 
 FEATURES_DIR = os.environ.get("FEATURES_DIR", f"{CURATED}/wm_features")
 OUT = os.environ.get("MLLIB_DIR", f"{HDFS_ROOT}/models/mllib")
-# weight: class weight of survivors, "balanced" = n_neg / n_pos (plan: a weight for the rare class); chosen on
-# validation like the other settings. maxIter is the early-stopping ceiling.
+# weight: class weight of survivors, "balanced" = n_neg / n_pos; chosen on validation like the other settings.
+# maxIter is the early-stopping ceiling.
 GRID = {"maxDepth": [4, 5], "stepSize": [0.05, 0.1], "weight": ["none", "balanced"]}
 MAX_ITER = 400
 BASE_COLS = ["mint", "created_ts", "label", "is_new_creator", "open_t", "split"]
@@ -219,9 +220,15 @@ def main() -> None:
     run_id = bench.new_run_id(JOB)
 
     if a.load:
+        results = []
         for t in a.checkpoints:
             n = score_saved(spark, t, a, name)
-            print(f"[{t}s] scored {n:,} tokens with {a.load} -> {a.out}/{name}/preds_{t}s", flush=True)
+            preds = f"{a.out}/{name}/preds_{t}s"
+            results.append({"checkpoint_s": t, "scored": n, "preds": preds})
+            print(f"[{t}s] scored {n:,} tokens with {a.load} -> {preds}", flush=True)
+        write_text(spark, f"{a.out}/{name}/summary.json",
+                   json.dumps({"run_id": run_id, "loaded_from": a.load, "features_dir": a.features_dir,
+                               "score": a.score, "split_name": a.split_name, "results": results}, indent=2))
         spark.stop()
         return
 

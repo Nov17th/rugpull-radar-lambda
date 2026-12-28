@@ -2,8 +2,9 @@
 writes it (partitions topic and hour, one commit per micro-batch).
 
 Cases: three micro-batches give several files per topic-hour; one record delivered twice (same topic, partition,
-offset) is kept once; a file left by an unfinished micro-batch (not in the commit log) is not read; the newest hour
-stays open; a second run compacts nothing new and --force gives the same rows; every row keeps its columns.
+offset) is kept once; a file left by an unfinished micro-batch (not in the commit log) is not read; by default the
+two newest hours stay open, with keep_open=1 only the newest; a second run compacts nothing new and --force gives
+the same rows; every row keeps its columns.
 """
 import json
 import os
@@ -53,7 +54,11 @@ class Compact(unittest.TestCase):
             src = next(f for f in os.listdir(stray) if f.endswith(".parquet"))
             shutil.copy(os.path.join(stray, src), os.path.join(stray, "part-99999-stray.parquet"))
 
-            res = {(r["topic"], r["hour"]): r for r in compact(s, land, dst)}
+            default = compact(s, land, os.path.join(d, "dst_default"))                # keep_open=2
+            self.assertEqual(sorted((r["topic"], r["hour"]) for r in default),
+                             [("pump.create", h1), ("pump.trade", h1)])
+
+            res = {(r["topic"], r["hour"]): r for r in compact(s, land, dst, keep_open=1)}
             self.assertEqual(sorted(res), [("pump.create", h1), ("pump.create", h2), ("pump.trade", h1),
                                            ("pump.trade", h2)])                      # h3 is still open
             t1 = res[("pump.trade", h1)]
@@ -66,8 +71,8 @@ class Compact(unittest.TestCase):
             self.assertEqual(sorted(out.columns), sorted(RAW_DDL.replace(",", "").split()[::2]))
             self.assertEqual(out.groupBy("topic", "partition", "offset").count().where("count > 1").count(), 0)
 
-            self.assertEqual(compact(s, land, dst), [])                               # nothing new
-            again = compact(s, land, dst, force=True)
+            self.assertEqual(compact(s, land, dst, keep_open=1), [])                  # nothing new
+            again = compact(s, land, dst, keep_open=1, force=True)
             self.assertEqual(len(again), 4)
             self.assertEqual(s.read.parquet(dst).count(), 13)
             self.assertEqual(sorted(r.offset for r in s.read.parquet(dst).where(
