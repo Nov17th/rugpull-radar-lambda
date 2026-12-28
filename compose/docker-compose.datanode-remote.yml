@@ -1,0 +1,39 @@
+# Second HDFS datanode on another machine, joining the namenode started with docker-compose.multihost.yml.
+# Only this service runs here. Names and addresses come from compose/.env (not committed; see .env.example):
+# NN_HOST / NN_IP (namenode machine), DN2_HOST / DN2_IP (this machine).
+#
+#   docker compose -f compose/docker-compose.datanode-remote.yml up -d
+#   docker compose -f compose/docker-compose.datanode-remote.yml logs -f datanode2
+#
+# Ports published on the LAN: 9866 (data), 9864 (http), 9867 (ipc). Data stays in the local volume hdfs-data2.
+
+services:
+  datanode2:
+    image: apache/hadoop:3.4.1
+    container_name: datanode2
+    hostname: datanode2
+    user: root
+    command: ["hdfs", "datanode"]
+    environment:
+      CORE-SITE.XML_fs.defaultFS: hdfs://${NN_HOST:?set NN_HOST in compose/.env}:8020
+      HDFS-SITE.XML_dfs.replication: "2"
+      HDFS-SITE.XML_dfs.permissions.enabled: "false"
+      HDFS-SITE.XML_dfs.datanode.data.dir: /hadoop/dfs/data
+      HDFS-SITE.XML_dfs.heartbeat.interval: "3"
+      HDFS-SITE.XML_dfs.client.use.datanode.hostname: "true"
+      HDFS-SITE.XML_dfs.datanode.use.datanode.hostname: "true"
+      HDFS-SITE.XML_dfs.datanode.hostname: ${DN2_HOST:?set DN2_HOST in compose/.env}
+      HADOOP_HEAPSIZE_MAX: 512m
+    ports:
+      - "9866:9866"
+      - "9864:9864"
+      - "9867:9867"
+    extra_hosts:
+      - "${NN_HOST}:${NN_IP:?set NN_IP in compose/.env}"
+      - "${DN2_HOST}:${DN2_IP:?set DN2_IP in compose/.env}"
+    volumes:
+      - hdfs-data2:/hadoop/dfs/data
+    mem_limit: 900m
+
+volumes:
+  hdfs-data2:

@@ -1,0 +1,37 @@
+# Spare third datanode for the datanode failure test (bench/datanode_failure.sh). Used on top of the pilot and
+# scale files:
+#
+#   F="docker compose -f compose/docker-compose.pilot.yml -f compose/docker-compose.scale.yml -f compose/docker-compose.failtest.yml"
+#   $F up -d namenode datanode datanode2 datanode3
+#
+# With two datanodes and replication 2, a stopped datanode leaves every block with one replica and nowhere to copy
+# the second one, so re-replication cannot be measured. With a spare datanode the namenode copies the lost replicas
+# to it once the stopped one is declared dead (about a minute with the scale file's heartbeat settings).
+
+x-hadoop-env: &hadoop-env
+  CORE-SITE.XML_fs.defaultFS: hdfs://namenode:8020
+  HDFS-SITE.XML_dfs.namenode.rpc-address: namenode:8020
+  HDFS-SITE.XML_dfs.replication: "2"
+  HDFS-SITE.XML_dfs.permissions.enabled: "false"
+  HDFS-SITE.XML_dfs.namenode.datanode.registration.ip-hostname-check: "false"
+  HDFS-SITE.XML_dfs.namenode.name.dir: /hadoop/dfs/name/nn
+  HDFS-SITE.XML_dfs.datanode.data.dir: /hadoop/dfs/data
+  HDFS-SITE.XML_dfs.namenode.heartbeat.recheck-interval: "30000"
+  HDFS-SITE.XML_dfs.heartbeat.interval: "3"
+  HADOOP_HEAPSIZE_MAX: 512m
+
+services:
+  datanode3:
+    image: apache/hadoop:3.4.1
+    container_name: datanode3
+    hostname: datanode3
+    user: root
+    command: ["hdfs", "datanode"]
+    environment: *hadoop-env
+    depends_on: [namenode]
+    volumes:
+      - hdfs-data3:/hadoop/dfs/data
+    mem_limit: 900m
+
+volumes:
+  hdfs-data3:

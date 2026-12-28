@@ -35,3 +35,6 @@ venv/
 .idea/
 .vscode/
 .DS_Store
+
+# Outputs copied from HDFS (batch/fetch_mllib.sh)
+experiments/

@@ -1,0 +1,71 @@
+# HDFS across two machines, namenode side. Used on top of the pilot and scale files:
+#
+#   M="docker compose -f compose/docker-compose.pilot.yml -f compose/docker-compose.scale.yml -f compose/docker-compose.multihost.yml"
+#   $M up -d namenode datanode spark-master spark-worker spark-worker2 elasticsearch     # no local datanode2
+#
+# The second datanode runs on the other machine with compose/docker-compose.datanode-remote.yml.
+# Names and addresses come from compose/.env (not committed; see compose/.env.example):
+#   NN_HOST / NN_IP     this machine (namenode and the first datanode)
+#   DN2_HOST / DN2_IP   the other machine (second datanode)
+# Datanodes register under these names (dfs.datanode.hostname) and every HDFS client connects to datanodes by
+# name (dfs.client.use.datanode.hostname), so container addresses never leave their machine. Each container that
+# talks to HDFS maps both names to the LAN addresses (extra_hosts). Ports published on the LAN: namenode 8020 and
+# 9870, datanode 9866 (data), 9864 (http), 9867 (ipc). Replication 2.
+
+x-hadoop-env: &hadoop-env
+  CORE-SITE.XML_fs.defaultFS: hdfs://namenode:8020
+  HDFS-SITE.XML_dfs.namenode.rpc-address: namenode:8020
+  HDFS-SITE.XML_dfs.namenode.rpc-bind-host: 0.0.0.0
+  HDFS-SITE.XML_dfs.namenode.http-bind-host: 0.0.0.0
+  HDFS-SITE.XML_dfs.replication: "2"
+  HDFS-SITE.XML_dfs.permissions.enabled: "false"
+  HDFS-SITE.XML_dfs.namenode.datanode.registration.ip-hostname-check: "false"
+  HDFS-SITE.XML_dfs.namenode.name.dir: /hadoop/dfs/name/nn
+  HDFS-SITE.XML_dfs.datanode.data.dir: /hadoop/dfs/data
+  HDFS-SITE.XML_dfs.namenode.heartbeat.recheck-interval: "30000"
+  HDFS-SITE.XML_dfs.heartbeat.interval: "3"
+  HDFS-SITE.XML_dfs.client.use.datanode.hostname: "true"
+  HDFS-SITE.XML_dfs.datanode.use.datanode.hostname: "true"
+  HADOOP_HEAPSIZE_MAX: 512m
+
+x-hosts: &hosts
+  - "${NN_HOST:?set NN_HOST in compose/.env}:${NN_IP:?set NN_IP in compose/.env}"
+  - "${DN2_HOST:?set DN2_HOST in compose/.env}:${DN2_IP:?set DN2_IP in compose/.env}"
+
+services:
+  namenode:
+    environment:
+      <<: *hadoop-env
+      ENSURE_NAMENODE_DIR: /hadoop/dfs/name/nn
+    ports: !override
+      - "8020:8020"
+      - "9870:9870"
+    extra_hosts: *hosts
+
+  datanode:
+    environment:
+      <<: *hadoop-env
+      HDFS-SITE.XML_dfs.datanode.hostname: ${NN_HOST}
+    ports:
+      - "9866:9866"
+      - "9864:9864"
+      - "9867:9867"
+    extra_hosts: *hosts
+
+  spark-worker:
+    extra_hosts: *hosts
+
+  spark-worker2:
+    extra_hosts: *hosts
+
+  spark-submit:
+    entrypoint: ["/opt/spark/bin/spark-submit", "--master", "spark://spark-master:7077",
+                 "--driver-memory", "768m", "--executor-memory", "1400m", "--executor-cores", "2",
+                 "--total-executor-cores", "4",
+                 "--conf", "spark.sql.session.timeZone=UTC",
+                 "--conf", "spark.sql.shuffle.partitions=64",
+                 "--conf", "spark.hadoop.fs.defaultFS=hdfs://namenode:8020",
+                 "--conf", "spark.hadoop.dfs.replication=2",
+                 "--conf", "spark.hadoop.dfs.client.use.datanode.hostname=true",
+                 "--conf", "spark.jars.ivy=/tmp/ivy"]
+    extra_hosts: *hosts
