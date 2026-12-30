@@ -81,6 +81,7 @@ services:
       - "${WORKER_B_HOST:-spark-wb-host}:${DN2_IP}"
       - "${NN_HOST:?set NN_HOST in compose/.env}:${NN_IP}"
       - "${DN2_HOST:?set DN2_HOST in compose/.env}:${DN2_IP}"
+      - "${DN3_HOST:-hdfs-dn3-host}:${DN3_IP:-192.0.2.30}"
 
   spark-submit:
     entrypoint: *spark-conf
@@ -94,3 +95,4 @@ services:
       - "${WORKER_B_HOST:-spark-wb-host}:${DN2_IP}"
       - "${NN_HOST}:${NN_IP}"
       - "${DN2_HOST}:${DN2_IP}"
+      - "${DN3_HOST:-hdfs-dn3-host}:${DN3_IP:-192.0.2.30}"

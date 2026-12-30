@@ -100,6 +100,34 @@ through that name has the same checksum, and Spark reads and writes HDFS through
 when the second datanode joins, the namenode copies every under-replicated block to it over the LAN; lower the
 replication of existing data first (`hdfs dfs -setrep -R 1 /rugpull`) unless that copy is wanted.
 
+## Three machines (`docker-compose.datanode3-remote.yml`): not run yet
+
+**Status: written but never run. Only the syntax of the compose files and of the script has been checked.** With two
+machines and replication 2, the blocks of a stopped machine have nowhere to go until it comes back. A third datanode
+gives the namenode a place to copy them to at once.
+
+The third machine can be on another network, joined over a VPN such as Tailscale:
+
+1. Every machine joins the same VPN with its own user. Sharing single machines between accounts is not enough: a shared
+   machine cannot open connections, and datanodes connect to the namenode and to each other.
+2. Each machine has its own `compose/.env`: the same three names, and the addresses under which that machine reaches the
+   others. The third machine uses the VPN addresses of the other two; the other two add `DN3_HOST` and `DN3_IP`.
+3. Ports to open: the ones of the two-machine setup, also for the VPN, and 9966, 9964 and 9967 on the third machine.
+   They are not 9866, 9864 and 9867 because the namenode sees all remote datanodes under one address (Docker rewrites
+   it) and tells them apart by the data port.
+4. Recreate the namenode side with the pilot, scale and multihost files, and `datanode2` with its own file, so that they
+   know the new name. The volumes stay. Then start the third datanode:
+
+```bash
+docker compose -f compose/docker-compose.datanode3-remote.yml up -d     # third machine
+docker exec namenode hdfs dfsadmin -report                              # expect 3 live datanodes
+VICTIM=datanode bash bench/datanode_failure.sh                          # namenode machine: stops its own datanode
+```
+
+The machines hold every block they receive, so check their disks first. Blocks that miss a copy are sent as soon as the
+new datanode joins; `NN_REPL_MULTIPLIER=50` in `compose/.env` speeds this up (HDFS copies few blocks per round, which is
+slow for many small files). HDFS has no authentication here: stop it after the test.
+
 ## Datanode failure test (`docker-compose.failtest.yml`, `bench/datanode_failure.sh`)
 
 The failtest file adds a spare `datanode3` to the scale stack. With two datanodes and replication 2, a stopped
