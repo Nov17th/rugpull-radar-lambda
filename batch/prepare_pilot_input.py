@@ -7,7 +7,8 @@ Inputs come from the graph repo's processed data:
   --quote  parquet with mint, c_vsol = virtual_sol_reserves at creation (lamports), for the quote exclusion
 Writes to --out (default data/pilot, ignored by git):
   creates_aug.parquet    creates with created_ts in [10 Aug, 28 Aug) and their c_vsol (every token must have one)
-  graduates_aug.parquet  graduations of those tokens within 24 h of creation
+  graduates_aug.parquet  graduations of those tokens before 29 Aug, also those later than 24 h after creation: they
+                         do not change the label but count in the creator and name history (batch/features.py)
   trades/<HF name>.parquet  the trade files, unchanged (with hf_row)
   data_gaps.csv          stream gaps that start before 29 Aug
   ref_tokens.parquet     with --ref: the graph repo's label table for the same tokens, for batch/compare_ref.py
@@ -48,7 +49,7 @@ con.execute(f"""COPY (SELECT c.*, z.c_vsol FROM '{q(src / 'creates.parquet')}' c
 n_null = con.execute(f"SELECT count(*) FROM '{q(out / 'creates_aug.parquet')}' WHERE c_vsol IS NULL").fetchone()[0]
 assert n_null == 0, f"{n_null} tokens without c_vsol in {a.quote}"
 con.execute(f"""COPY (SELECT g.* FROM '{q(src / 'graduates.parquet')}' g JOIN '{q(out / 'creates_aug.parquet')}' c
-                     USING (mint) WHERE g.graduated_ts < c.created_ts + 86400 + 1)
+                     USING (mint) WHERE g.graduated_ts < {GAPS_END})
                 TO '{q(out / 'graduates_aug.parquet')}' (FORMAT parquet)""")
 files = sorted((src / a.trades).glob("trade_*.parquet"))
 for f in files:

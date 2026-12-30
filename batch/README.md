@@ -10,6 +10,7 @@ Nothing from 11 Sep onwards (locked test period) goes into HDFS or Elasticsearch
 | Load raw | `hdfs dfs -put` in `batch/run_pilot.sh` | `/rugpull/raw/{trades,creates,graduates}` |
 | Clean | `batch/clean.py` | `/rugpull/clean/trades` (parquet by trade day `dt`), creates, graduates |
 | Curated | `batch/curated.py` | `/rugpull/curated/tokens`, one row per token with the label |
+| Features | `batch/build_features.py` | `/rugpull/curated/token_history/asof=<end of the trade data>`, one row per token; `/rugpull/curated/features`, one table per checkpoint |
 | Serve | `batch/index_es.py` | Elasticsearch index `tokens` |
 | Check | `batch/compare_ref.py` | per-token agreement with the graph repo's `tokens.parquet` |
 
@@ -49,6 +50,24 @@ speed layer; tests in `tests/` (see `tests/README.md`). `batch/train_score.py` t
 | compare_ref | 240 s | 710,921 tokens: 0 differences in label, exclude, exclude_base, drained_1h, last_1h, gaps and counts |
 
 Peak RAM of all containers during the batch steps: 5.7 GiB.
+
+## Token history and features (`batch/features.py`)
+
+`token_history` has one row per token: creator, name and symbol keys, creation, and the outcome facts known at the end
+of the trade data (`asof_ts`). A drain is filled in 1 h after creation and other outcomes 24 h after, so a token drained
+in the last day already counts; `exclude` of `curated/tokens` would hide it. The table is keyed by token because the
+model counts earlier tokens by creator, name and symbol.
+
+`history_features(new_tokens, history)` returns the 14 history features of the model for any set of tokens. The speed
+layer can call it on a micro-batch: `build_features.read_history` opens the newest finished table, and the tokens
+created since `asof_ts` have to be passed along with the new ones, because the table does not have them yet.
+
+`batch/compare_features.py` compares every column with the graph repo's tables, for tokens created from 15 Aug on.
+
+```bash
+$C run --rm spark-submit batch/build_features.py
+$C run --rm spark-submit batch/compare_features.py --ref hdfs://namenode:8020/rugpull/curated/wm_features
+```
 
 ## MLlib GBT on the full feature table (`batch/gbt.py`, `batch/train_gbt.py`)
 
