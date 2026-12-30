@@ -19,14 +19,22 @@ from common import config as cfg
 ROOT = os.environ.get("HDFS_ROOT", "hdfs://namenode:8020/rugpull")
 
 
-def read_history(spark: SparkSession, root: str = ROOT) -> DataFrame:
-    """The newest finished token history (a finished write has a _SUCCESS file)."""
+def finished_histories(spark: SparkSession, root: str = ROOT) -> list[tuple[int, str]]:
+    """(asof, path) of every finished token history, oldest first (a finished write has a _SUCCESS file)."""
     pattern = spark._jvm.org.apache.hadoop.fs.Path(f"{root}/curated/token_history/asof=*/_SUCCESS")
     found = pattern.getFileSystem(spark._jsc.hadoopConfiguration()).globStatus(pattern)
     paths = [str(s.getPath().getParent()) for s in (found or [])]
+    return sorted((int(p.rsplit("=", 1)[1]), p) for p in paths)
+
+
+def read_history(spark: SparkSession, root: str = ROOT, until: int | None = None) -> DataFrame:
+    """The newest finished token history, or the newest one with asof <= until.
+
+    In a replay pass the event time as `until`: a table built from all the days would know the future."""
+    paths = [p for asof, p in finished_histories(spark, root) if until is None or asof <= until]
     if not paths:
-        raise FileNotFoundError(f"no finished token history under {root}/curated/token_history")
-    return spark.read.parquet(max(paths, key=lambda p: int(p.rsplit("=", 1)[1])))
+        raise FileNotFoundError(f"no finished token history under {root}/curated/token_history (until {until})")
+    return spark.read.parquet(paths[-1])
 
 
 def main() -> None:

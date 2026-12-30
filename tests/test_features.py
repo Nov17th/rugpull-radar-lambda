@@ -203,6 +203,8 @@ class ReadHistory(unittest.TestCase):
                 spark().createDataFrame([(asof,)], "asof_ts long").write.parquet(f"{d}/curated/token_history/asof={asof}")
             os.remove(f"{d}/curated/token_history/asof=2000/_SUCCESS")     # a write that did not finish
             self.assertEqual(read_history(spark(), d).first().asof_ts, 1000)
+            self.assertEqual(read_history(spark(), d, until=999).first().asof_ts, 900)
+            self.assertRaises(FileNotFoundError, read_history, spark(), d, 899)
             self.assertRaises(FileNotFoundError, read_history, spark(), f"{d}/none")
 
 
