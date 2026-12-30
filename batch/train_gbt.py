@@ -217,6 +217,9 @@ def main() -> None:
     a = ap.parse_args()
     name = f"{a.name}_{a.tag}"
     spark = session(f"{JOB}_{name}")
+    # MLlib cuts the lineage of the boosting RDDs every 10 trees, but only when a checkpoint folder is set. Without it a
+    # run of a few hundred trees can stop with a StackOverflowError (seen on Linux before tree 280).
+    spark.sparkContext.setCheckpointDir(f"{a.out}/_checkpoints")
     run_id = bench.new_run_id(JOB)
 
     if a.load:
