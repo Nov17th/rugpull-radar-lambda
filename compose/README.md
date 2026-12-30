@@ -196,3 +196,16 @@ $MS run --rm --service-ports spark-submit bench/cluster_smoke.py
 shuffle between executors. For a one-machine baseline with the same files, stop `spark-worker-b` on the other
 machine; for the scale overlay's two local workers, use the scale stack without the multihost files (the ports of
 `spark-worker2` would clash with `spark-worker`).
+
+### Test on two machines (30 Dec 2026)
+
+The two laptops of the HDFS test, one worker with 2 cores and 1800 MB on each, one run of each job:
+
+| Job | Result |
+|---|---|
+| `bench/cluster_smoke.py` | 2 executors, tasks on both machines (4 and 12); 20 M rows written to HDFS, read back and grouped in 13 s |
+| `batch/curated.py`, development days | 343 s; 219 tasks on the first machine, 460 on the second; no task or executor lost |
+
+`curated/tokens` of this run equals the one-machine run: the same 710,921 tokens and no difference in any of the other
+35 columns. The one-machine run took 352 s. This is one run each over Wi-Fi with 4 cores in total both times, so it says
+nothing about speed-up. A worker lost during a job has not been tested across machines.
