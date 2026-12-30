@@ -100,6 +100,31 @@ through that name has the same checksum, and Spark reads and writes HDFS through
 when the second datanode joins, the namenode copies every under-replicated block to it over the LAN; lower the
 replication of existing data first (`hdfs dfs -setrep -R 1 /rugpull`) unless that copy is wanted.
 
+### Test on two machines (30 Dec 2026)
+
+Two laptops on one Wi-Fi network, one datanode on each, the only namenode on the first one, replication 2, 64 MB
+blocks. Random files, compared byte by byte after every read. Each time was measured once.
+
+| Step | Result |
+|---|---|
+| Write 256 MB, both machines up | 10.7 s; every block has a copy on both machines |
+| Read it, both up | 25.4 s |
+| Read it, datanode of the first machine stopped | 28.3 s, all bytes from the second machine |
+| Read it, second machine stopped | 46.2 s |
+| Write 64 MB, second machine stopped | works, with one copy; 23 s, of which 21 s waiting for a connection to the stopped machine |
+| Second machine declared dead | 81 s after it stopped (recheck interval 30 s) |
+| Second machine back: live again | 9 to 11 s |
+| ... the 256 MB file has two copies again | 11 s: its blocks were still on that disk |
+| ... the file written while it was down gets its second copy | 18 s with an empty queue and faster copying (below); with the defaults not within 10 min |
+
+- With the default settings the namenode copied 0.67 blocks per second, and about 12,600 small old blocks were waiting
+  before the new file. With work.multiplier 50, max-streams 50 and max-streams-hard-limit 100 (changed on the running
+  namenode with `hdfs dfsadmin -reconfig`) it copied 16.6 per second. Many small files make recovery slow.
+- This shows that files with two copies survive the loss of one datanode. It does not cover the loss of the machine
+  with the namenode, and most of `/rugpull` (9.5 GB) had replication 1 and was on the first machine only.
+- The image logs to stdout, so `hdfs dfs -cat` in a pipe returns log lines between the data while a datanode is down.
+  `bench/datanode_failure.sh` sends the logs to stderr; `hdfs dfs -get` is not affected.
+
 ## Three machines (`docker-compose.datanode3-remote.yml`): not run yet
 
 **Status: written but never run. Only the syntax of the compose files and of the script has been checked.** With two
