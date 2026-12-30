@@ -12,6 +12,7 @@ import binascii
 import hashlib
 import json
 import os
+import re
 import struct
 import time
 from collections import Counter
@@ -108,6 +109,30 @@ def parse_complete(p):
 
 PARSERS = {D_CREATE: ("create", parse_create), D_TRADE: ("trade", parse_trade),
            D_COMPLETE: ("complete", parse_complete)}
+
+INVOKE_RE = re.compile(r"Program (\w{32,44}) invoke \[(\d+)\]$")
+EXIT_RE = re.compile(r"Program \w{32,44} (success$|failed)")
+
+
+def pump_events(logs):
+    """Yield (discriminator, payload) of the events that the Pump.fun program itself wrote.
+
+    A transaction can call other programs too. An event discriminator is only a hash of the event name, so another
+    program with a "TradeEvent" passes the PARSERS check, but its fields are laid out differently and decode to
+    nonsense (sol, ts). The invoke and exit lines tell which program is running when a line is written."""
+    stack = []
+    for line in logs:
+        if m := INVOKE_RE.match(line):
+            stack[int(m[2]) - 1:] = [m[1]]
+        elif EXIT_RE.match(line):
+            del stack[-1:]
+        elif line.startswith("Program data: ") and stack and stack[-1] == PUMP:
+            try:
+                raw = base64.b64decode(line[14:])
+            except (binascii.Error, ValueError):
+                continue
+            if raw[:8] in PARSERS:
+                yield raw[:8], raw[8:]
 
 
 class Sink:
@@ -246,18 +271,9 @@ async def rpc_reader(urls, stop, sink, meta_q, st):
                     if v.get("err"):
                         continue
                     sig = v.get("signature")
-                    for line in v.get("logs") or []:
-                        if line == "Log truncated":
-                            st["log_truncated"] += 1
-                        if not line.startswith("Program data: "):
-                            continue
-                        try:
-                            raw = base64.b64decode(line[14:])
-                        except (binascii.Error, ValueError):
-                            continue                # data from another program, not base64
-                        head, p = raw[:8], raw[8:]
-                        if head not in PARSERS:
-                            continue
+                    logs = v.get("logs") or []
+                    st["log_truncated"] += logs.count("Log truncated")
+                    for head, p in pump_events(logs):
                         kind, parse = PARSERS[head]
                         try:
                             rec = parse(p)

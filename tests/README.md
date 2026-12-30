@@ -20,6 +20,7 @@ elasticsearch`) and is skipped otherwise; it uses a temporary index and deletes 
 | `test_stream_events` | speed-layer input from the live record format: join to the create, tie order, non-SOL tokens | ties on (slot, tx_index) in Kafka offset order; trades of a token created before the stream; a graduation at 25 s; a create with v_sol 4.292 (not SOL) and one with 30 SOL; stream = static |
 | `test_hf_order_quote` | trade order by HF source row, exclusion of tokens not priced in SOL | rows shuffled inside each file; ties on (slot, tx_index) at the end of hour 1; c_vsol other than 30 SOL; a missing c_vsol column or a null value |
 | `test_compact_raw` | raw zone compaction: one file per topic-hour, de-duplication, commit log | three micro-batches of a real file sink; one offset delivered twice; a stray file absent from the commit log; the two newest hours left open by default, the newest only with keep_open=1; a second run and a forced run |
+| `test_collect_stream` | live collector: events of the Pump.fun program only, http(s) metadata only | a `TradeEvent` of another program before, inside and after the Pump.fun call; log text that looks like an invoke line; a `data:` URI. Skipped without aiohttp and websockets |
 | `test_serving` | one document per mint with batch and stream parts | stream write before the batch document; batch rewrite after the stream; a late lower checkpoint |
 
 `tests/mutation_check.py` injects one bug at a time and confirms a test fails; it modifies and restores files

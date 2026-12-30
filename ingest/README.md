@@ -46,6 +46,10 @@ Each record is written to its file first. Kafka is fed from a queue by a separat
 
 `summary.json` counts transactions, events per kind, reconnects, total gap seconds (`gap_s`), truncated transaction logs (`log_truncated`), parse errors (`parse_err`) and records that did not reach Kafka (`sink_err`).
 
+Only events written by the Pump.fun program itself are kept. Other programs called in the same transaction can write events with the same names but other fields.
+
+`python ingest/event_lateness.py data_stream` prints how late the collected events arrived. Use it to choose the watermark delay of the speed layer.
+
 ## Replay
 
 `replay_stream.py` reads the raw `create`, `trade` and `graduate` files of the history dataset, removes duplicate rows as in `docs/CONVENTIONS.md` (Cleaning) and sends each event at its on-chain time, scaled by `--speed`.

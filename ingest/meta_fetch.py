@@ -24,7 +24,8 @@ def candidates(uri):
     out = []
     m = CID_RE.search(uri or "")
     host = re.sub(r"^https?://([^/]+)/.*$", r"\1", uri or "")
-    if uri and not host.endswith(DEAD_HOSTS):
+    # Anyone can write anything in uri: data: URIs and plain text are not fetched.
+    if uri and uri.startswith(("http://", "https://")) and not host.endswith(DEAD_HOSTS):
         out.append(uri)                       # custom host (j7tracker, uxento...) or a gateway that still works
     if m:
         out += [g + m.group(1) for g in GATEWAYS if not uri.startswith(g)]
