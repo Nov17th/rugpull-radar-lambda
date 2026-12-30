@@ -80,3 +80,28 @@ bash batch/fetch_mllib.sh mllib_gbt_final
 `FEATURES_DIR` and `MLLIB_DIR` override the input and output paths; without spark-submit the job runs on a local
 Spark (`PYTHONPATH=. python batch/train_gbt.py`, file:/// paths allowed). Each checkpoint writes one `BENCH` line
 (job `mllib_gbt`: seconds, grid seconds, train rows, executors, cores) for the scaling runs.
+
+### Results (feature tables of 29 Dec)
+
+Run on 30 Dec with a local Spark (10 cores), on the graph repo's `data/processed/dev` and `final` tables: 38
+features. Class weight fixed to none (`--weight none`): balanced weights lost on validation at every checkpoint of the
+pilot run. The grid chose maxDepth 4 and stepSize 0.05 at every checkpoint. The models were trained once on 15-20 Aug,
+then scored the final test set once with `--load mllib_gbt_dev --tag final --unlock-test`, without retraining.
+Scored with the graph repo's `src/evaluate.py` against its single-machine GBT (`gbt_baseline`), on the same tokens:
+open, non-excluded, mean of seeds 0-2.
+
+| t | final test: survival rate | rule floor | single-machine GBT | MLlib GBT | Δ PR-AUC [95% CI] | dev test: single-machine / MLlib |
+|---|---|---|---|---|---|---|
+| 0 s | 0.049 | 0.057 | 0.181 | 0.166 | -0.015 [-0.017, -0.013] | 0.235 / 0.226 |
+| 30 s | 0.060 | 0.065 | 0.308 | 0.297 | -0.011 [-0.013, -0.009] | 0.387 / 0.375 |
+| 60 s | 0.068 | 0.071 | 0.352 | 0.344 | -0.008 [-0.010, -0.006] | 0.438 / 0.430 |
+| 300 s | 0.092 | 0.094 | 0.517 | 0.509 | -0.008 [-0.010, -0.006] | 0.607 / 0.604 |
+
+PR-AUC on the final test set (21 Sep - 6 Oct) unless noted. Paired block bootstrap (1-hour blocks, B = 1000): MLlib is
+below the single-machine GBT at every checkpoint (Holm p 0.008 at each, also for new creators). Without the tokens of
+21-24 Sep the differences are -0.017 / -0.010 / -0.008 / -0.008. The gap comes from the algorithms, not from the
+data: MLlib picks split candidates from a sample of about 16 k rows and grows depth-wise trees without L2, and
+missing values become -1. At 30 s, seeds 0 and 2 reached the 400-tree ceiling; the ceiling was not raised after
+the final test set was scored. MLlib was scored on the final test set on 30 Dec, after the graph repo's models
+(22 Dec); none of its settings comes from the final test set. Training took 636-1039 s per checkpoint (grid of
+4 settings and 3 seeds).
