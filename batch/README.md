@@ -82,11 +82,11 @@ Run of 30 Dec on the development days (one machine, one worker with 4 cores; pea
 | curated | 360 s | 710,921 tokens |
 | build_features | 316 s | history and 4 feature tables of 710,921 rows; the history alone 13 s |
 | compare_features | 33 s | 514,079 tokens at each checkpoint, 44 columns (all features, label, exclude, open_t): no difference |
-| hourly | 65 s | 224,334 tokens of 6 days, 27,579 of them from the stream; same tokens, labels and exclusion as `curated/tokens` |
+| hourly | 50 s | 221,563 tokens of 6 days, 3,844 of them from the stream; same tokens, known labels and exclusion as `curated/tokens` |
 
 The reference of `compare_features` were the graph repo's development tables of 20 Dec. The stream of the hourly run was
-a replay of 16 Aug 12:00 to 17 Aug 06:00 recorded before create records carried `v_sol`; the value was added to a copy
-from `clean/creates`.
+a replay of the original files, 18 Aug 12:00-14:00 at x60 (311,985 events), through Kafka and `speed/stream_pilot.py`;
+with Kafka and Elasticsearch running, the peak RAM was 6.2 GiB.
 
 ## MLlib GBT on the full feature table (`batch/gbt.py`, `batch/train_gbt.py`)
 
