@@ -25,6 +25,7 @@ import urllib.request
 from pyspark.sql import SparkSession, functions as F
 
 from batch import core, model
+from common.config import END_MARKER
 from speed import events, progress
 from serving import es as es_mod
 
@@ -37,7 +38,7 @@ RUN = os.environ.get("STREAM_RUN", "")  # speed checkpoint suffix (new shuffle p
 # RAW_RUN names a new pair (raw/stream<RAW_RUN>, checkpoints/raw_stream<RAW_RUN>), e.g. for new Kafka topics.
 RAW_RUN = os.environ.get("RAW_RUN", "")
 CPS = (30, 60)
-SENTINEL = "__watermark__"   # end-of-replay token (speed/flush_watermark.py) that moves the watermark past the last tokens
+SENTINEL = END_MARKER   # end-of-replay token (speed/flush_watermark.py) that moves the watermark past the last tokens
 SCORES_MAPPING = {"settings": {"number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": "1s"},
                   "mappings": {"properties": {**es_mod.SPEED_FIELDS, "mint": {"type": "keyword"},
                                               "created_ts": {"type": "date", "format": "epoch_second"},

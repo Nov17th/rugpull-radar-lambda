@@ -74,6 +74,20 @@ $C run --rm spark-submit batch/build_features.py
 $C run --rm spark-submit batch/compare_features.py --ref hdfs://namenode:8020/rugpull/curated/wm_features
 ```
 
+Run of 30 Dec on the development days (one machine, one worker with 4 cores; peak RAM of all containers 4.3 GiB):
+
+| Step | Time | Result |
+|---|---|---|
+| clean | 500 s | 71,621,617 -> 68,187,273 trades |
+| curated | 360 s | 710,921 tokens |
+| build_features | 316 s | history and 4 feature tables of 710,921 rows; the history alone 13 s |
+| compare_features | 33 s | 514,079 tokens at each checkpoint, 44 columns (all features, label, exclude, open_t): no difference |
+| hourly | 65 s | 224,334 tokens of 6 days, 27,579 of them from the stream; same tokens, labels and exclusion as `curated/tokens` |
+
+The reference of `compare_features` were the graph repo's development tables of 20 Dec. The stream of the hourly run was
+a replay of 16 Aug 12:00 to 17 Aug 06:00 recorded before create records carried `v_sol`; the value was added to a copy
+from `clean/creates`.
+
 ## MLlib GBT on the full feature table (`batch/gbt.py`, `batch/train_gbt.py`)
 
 The main MLlib model: one GBT per checkpoint (0, 30, 60, 300 s) on `features_<t>s.parquet`, the feature table of the

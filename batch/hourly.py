@@ -5,7 +5,7 @@ the speed layer then reads the new curated/token_history (batch/build_features.p
 
 6 days are enough: a feature looks back 5 days for an outcome, and an outcome comes at most 24 h after the creation.
 
-Two sources, one handover time T (default: the first event of the stream):
+Two sources, one handover time T (default: the first trade of the stream):
 - before T: clean/ (creates, trades, graduates, gaps), read by trade day;
 - from T on: raw/stream<RAW_RUN>, through the commit log of the file sink, so the open hour is included and files of an
   unfinished micro-batch are not. In a replay clean/ also holds the days after T; they are not read, or the table
@@ -40,6 +40,20 @@ CREATE_COLS = ["mint", "creator", "tx_signer", "token_name", "symbol", "uri", "i
                "tx_index", "c_vsol"]
 TRADE_COLS = ["mint", "wallet", "ts", "slot", "tx_index", "is_buy", "sol", "real_sol", "src_file", "src_row"]
 GAP_COLS = ["kind", "gap_start", "gap_end", "dur_s"]
+
+
+def without_marker(raw: DataFrame) -> DataFrame:
+    """raw/stream without the end-of-replay token, which would also move asof 10 minutes past the last trade.
+    Records without a mint (gaps) stay."""
+    return raw.filter(F.col("mint").isNull() | (F.col("mint") != cfg.END_MARKER))
+
+
+def time_range(raw: DataFrame) -> tuple[int, int]:
+    """First and last trade time of the stream."""
+    r = raw.filter(F.col("topic") == cfg.TOPIC_TRADE).agg(F.min("event_ts"), F.max("event_ts")).first()
+    if r[0] is None:
+        raise ValueError("the stream raw zone holds no trade")
+    return r[0], r[1]
 
 
 def stream_records(raw: DataFrame) -> DataFrame:
@@ -115,7 +129,7 @@ def remove_old(spark: SparkSession, root: str, asof: int, keep: int) -> list[str
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--handover", type=int, help="Unix seconds; default: the first event of the stream")
+    ap.add_argument("--handover", type=int, help="Unix seconds; default: the first trade of the stream")
     ap.add_argument("--asof", type=int, help="Unix seconds; default: the newest trade minus --margin")
     ap.add_argument("--margin", type=int, default=30)
     ap.add_argument("--keep", type=int, default=24)
@@ -125,8 +139,8 @@ def main() -> None:
     spark = SparkSession.builder.appName(JOB).getOrCreate()
     run_id = bench.new_run_id(JOB)
     with bench.timed(JOB, run_id, "history") as m:
-        raw = spark.read.parquet(f"{ROOT}/raw/stream{RAW_RUN}")
-        seen = raw.filter(F.col("topic") == cfg.TOPIC_TRADE).agg(F.min("event_ts"), F.max("event_ts")).first()
+        raw = without_marker(spark.read.parquet(f"{ROOT}/raw/stream{RAW_RUN}"))
+        seen = time_range(raw)
         handover = a.handover if a.handover is not None else seen[0]
         asof = a.asof if a.asof is not None else seen[1] - a.margin
         first_day = time.strftime("%Y-%m-%d", time.gmtime(asof - WINDOW_S))

@@ -14,6 +14,7 @@ H, D = 3_600, 86_400
 T0 = 20_000 * D
 ASOF = T0 + 8 * D
 HANDOVER = ASOF - 30 * H
+MARKER_TS = ASOF - 60                # inside the window, so a marker that is not dropped stops the label job
 CREATE_DDL = ("mint string, creator string, tx_signer string, token_name string, symbol string, uri string, "
               "is_mayhem_mode boolean, created_ts long, slot long, tx_index long, c_vsol long")
 TRADE_DDL = ("mint string, wallet string, ts long, slot long, tx_index long, offset_s long, is_buy boolean, sol double, "
@@ -63,7 +64,10 @@ def stream_rows(creates, trades, grads):
     out = [x for x in sorted(out, key=lambda x: x[2]) if x[2] >= HANDOVER]
     out += [("pump.gaps", {"from": a, "to": b, "rpc": None, "kind": k}, b) for k, a, b, _ in GAPS if b > HANDOVER]
     rows = [message(t, i, r, ts) for i, (t, r, ts) in enumerate(out)]
-    return rows + [r for r in rows if r[0] == "pump.trade"][:10]
+    end = {"mint": cfg.END_MARKER, "ts": MARKER_TS, "slot": 0, "tx_index": 0}      # as speed/flush_watermark.py sends it
+    marker = [message("pump.create", 10**6, {**end, "creator": "-"}, MARKER_TS),
+              message("pump.trade", 10**6, {**end, "user": "-", "is_buy": True, "sol": 0.0, "real_sol": 0.0}, MARKER_TS)]
+    return rows + [r for r in rows if r[0] == "pump.trade"][:10] + marker
 
 
 class Hourly(unittest.TestCase):
@@ -77,7 +81,8 @@ class Hourly(unittest.TestCase):
                          graduates=table(grads, "mint string, graduated_ts long"), gaps=table(GAPS, GAP_DDL))
         raw = table(stream_rows(creates, trades, grads),
                     "topic string, partition int, offset long, mint string, json string, event_ts long")
-        cls.stream = hourly.stream_records(raw).cache()
+        cls.raw = hourly.without_marker(raw)
+        cls.stream = hourly.stream_records(cls.raw).cache()
 
     @staticmethod
     def rows(df):
@@ -106,6 +111,13 @@ class Hourly(unittest.TestCase):
         n = hourly.combine(self.clean, self.stream, HANDOVER, ASOF)["trades"].count()
         want = sum(t[2] <= ASOF and t[2] - t[5] >= ASOF - 6 * D for t in self.data[1])
         self.assertEqual(n, want)
+
+    def test_end_marker_dropped(self):
+        real = [t[2] for t in self.data[1] if t[2] >= HANDOVER]
+        self.assertEqual(hourly.time_range(self.raw), (min(real), max(real)))
+        self.assertEqual(self.raw.filter(self.raw.mint == cfg.END_MARKER).count(), 0)
+        self.assertEqual(self.raw.filter("topic = 'pump.gaps'").count(), 2)             # records without a mint stay
+        self.assertRaises(ValueError, hourly.time_range, self.raw.filter("topic = 'pump.gaps'"))
 
     def test_no_data_before_the_stream(self):
         """clean/ ends one day before the stream: the time between counts as a trade gap."""
