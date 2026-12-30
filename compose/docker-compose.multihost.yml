@@ -31,12 +31,15 @@ x-hadoop-env: &hadoop-env
 x-hosts: &hosts
   - "${NN_HOST:?set NN_HOST in compose/.env}:${NN_IP:?set NN_IP in compose/.env}"
   - "${DN2_HOST:?set DN2_HOST in compose/.env}:${DN2_IP:?set DN2_IP in compose/.env}"
+  - "${DN3_HOST:-hdfs-dn3-host}:${DN3_IP:-192.0.2.30}"   # optional third machine
 
 services:
   namenode:
     environment:
       <<: *hadoop-env
       ENSURE_NAMENODE_DIR: /hadoop/dfs/name/nn
+      # Blocks copied per round of 3 s and datanode. The default 2 is slow for many small files.
+      HDFS-SITE.XML_dfs.namenode.replication.work.multiplier.per.iteration: "${NN_REPL_MULTIPLIER:-2}"
     ports: !override
       - "8020:8020"
       - "9870:9870"

@@ -80,6 +80,7 @@ TOPIC_TRADE = "pump.trade"
 TOPIC_COMPLETE = "pump.complete"   # graduation events
 TOPIC_META = "pump.meta"
 TOPIC_GAPS = "pump.gaps"           # stream disconnections, and known gaps sent by the replay producer
+END_MARKER = "__watermark__"       # mint of the token sent after a replay (speed/flush_watermark.py); not a real token
 
 # Services and storage.
 # Programs on the host use localhost:9094; containers use kafka:9092.

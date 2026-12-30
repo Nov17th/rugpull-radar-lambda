@@ -31,6 +31,7 @@ services:
     extra_hosts:
       - "${NN_HOST}:${NN_IP:?set NN_IP in compose/.env}"
       - "${DN2_HOST}:${DN2_IP:?set DN2_IP in compose/.env}"
+      - "${DN3_HOST:-hdfs-dn3-host}:${DN3_IP:-192.0.2.30}"   # optional third machine
     volumes:
       - hdfs-data2:/hadoop/dfs/data
     mem_limit: 900m

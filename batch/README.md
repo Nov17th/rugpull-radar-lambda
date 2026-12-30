@@ -10,6 +10,7 @@ Nothing from 11 Sep onwards (locked test period) goes into HDFS or Elasticsearch
 | Load raw | `hdfs dfs -put` in `batch/run_pilot.sh` | `/rugpull/raw/{trades,creates,graduates}` |
 | Clean | `batch/clean.py` | `/rugpull/clean/trades` (parquet by trade day `dt`), creates, graduates |
 | Curated | `batch/curated.py` | `/rugpull/curated/tokens`, one row per token with the label |
+| Features | `batch/build_features.py` | `/rugpull/curated/token_history/asof=<end of the trade data>`, one row per token; `/rugpull/curated/features`, one table per checkpoint |
 | Serve | `batch/index_es.py` | Elasticsearch index `tokens` |
 | Check | `batch/compare_ref.py` | per-token agreement with the graph repo's `tokens.parquet` |
 
@@ -49,6 +50,43 @@ speed layer; tests in `tests/` (see `tests/README.md`). `batch/train_score.py` t
 | compare_ref | 240 s | 710,921 tokens: 0 differences in label, exclude, exclude_base, drained_1h, last_1h, gaps and counts |
 
 Peak RAM of all containers during the batch steps: 5.7 GiB.
+
+## Token history and features (`batch/features.py`)
+
+`token_history` has one row per token: creator, name and symbol keys, creation, and the outcome facts known at the end
+of the trade data (`asof_ts`). A drain is filled in 1 h after creation and other outcomes 24 h after, so a token drained
+in the last day already counts; `exclude` of `curated/tokens` would hide it. The table is keyed by token because the
+model counts earlier tokens by creator, name and symbol.
+
+`history_features(new_tokens, history)` returns the 14 history features of the model for any set of tokens. The speed
+layer can call it on a micro-batch: `build_features.read_history` opens the newest finished table, and the tokens
+created since `asof_ts` have to be passed along with the new ones, because the table does not have them yet.
+
+`batch/hourly.py` keeps the table up to date: every hour it labels the tokens of the last 6 days again, from `clean/`
+before the stream started and from `raw/stream` after, and writes a new `asof` folder. `batch/hourly.sh` runs it in a
+loop (`EVERY=3600`). In a replay the reader passes the event time, `read_history(spark, until=<event time>)`, so it
+never opens a table built with later days.
+
+`batch/compare_features.py` compares every column with the graph repo's tables, for tokens created from 15 Aug on.
+
+```bash
+$C run --rm spark-submit batch/build_features.py
+$C run --rm spark-submit batch/compare_features.py --ref hdfs://namenode:8020/rugpull/curated/wm_features
+```
+
+Run of 30 Dec on the development days (one machine, one worker with 4 cores; peak RAM of all containers 4.3 GiB):
+
+| Step | Time | Result |
+|---|---|---|
+| clean | 500 s | 71,621,617 -> 68,187,273 trades |
+| curated | 360 s | 710,921 tokens |
+| build_features | 316 s | history and 4 feature tables of 710,921 rows; the history alone 13 s |
+| compare_features | 33 s | 514,079 tokens at each checkpoint, 44 columns (all features, label, exclude, open_t): no difference |
+| hourly | 50 s | 221,563 tokens of 6 days, 3,844 of them from the stream; same tokens, known labels and exclusion as `curated/tokens` |
+
+The reference of `compare_features` were the graph repo's development tables of 20 Dec. The stream of the hourly run was
+a replay of the original files, 18 Aug 12:00-14:00 at x60 (311,985 events), through Kafka and `speed/stream_pilot.py`;
+with Kafka and Elasticsearch running, the peak RAM was 6.2 GiB.
 
 ## MLlib GBT on the full feature table (`batch/gbt.py`, `batch/train_gbt.py`)
 

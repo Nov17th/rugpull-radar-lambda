@@ -33,4 +33,5 @@ services:
       - "${WORKER_A_HOST:-spark-wa-host}:${NN_IP}"
       - "${NN_HOST:?set NN_HOST in compose/.env}:${NN_IP}"
       - "${DN2_HOST:?set DN2_HOST in compose/.env}:${DN2_IP:?set DN2_IP in compose/.env}"
+      - "${DN3_HOST:-hdfs-dn3-host}:${DN3_IP:-192.0.2.30}"
     mem_limit: 2300m

@@ -100,6 +100,59 @@ through that name has the same checksum, and Spark reads and writes HDFS through
 when the second datanode joins, the namenode copies every under-replicated block to it over the LAN; lower the
 replication of existing data first (`hdfs dfs -setrep -R 1 /rugpull`) unless that copy is wanted.
 
+### Test on two machines (30 Dec 2026)
+
+Two laptops on one Wi-Fi network, one datanode on each, the only namenode on the first one, replication 2, 64 MB
+blocks. Random files, compared byte by byte after every read. Each time was measured once.
+
+| Step | Result |
+|---|---|
+| Write 256 MB, both machines up | 10.7 s; every block has a copy on both machines |
+| Read it, both up | 25.4 s |
+| Read it, datanode of the first machine stopped | 28.3 s, all bytes from the second machine |
+| Read it, second machine stopped | 46.2 s |
+| Write 64 MB, second machine stopped | works, with one copy; 23 s, of which 21 s waiting for a connection to the stopped machine |
+| Second machine declared dead | 81 s after it stopped (recheck interval 30 s) |
+| Second machine back: live again | 9 to 11 s |
+| ... the 256 MB file has two copies again | 11 s: its blocks were still on that disk |
+| ... the file written while it was down gets its second copy | 18 s with an empty queue and faster copying (below); with the defaults not within 10 min |
+
+- With the default settings the namenode copied 0.67 blocks per second, and about 12,600 small old blocks were waiting
+  before the new file. With work.multiplier 50, max-streams 50 and max-streams-hard-limit 100 (changed on the running
+  namenode with `hdfs dfsadmin -reconfig`) it copied 16.6 per second. Many small files make recovery slow.
+- This shows that files with two copies survive the loss of one datanode. It does not cover the loss of the machine
+  with the namenode, and most of `/rugpull` (9.5 GB) had replication 1 and was on the first machine only.
+- The image logs to stdout, so `hdfs dfs -cat` in a pipe returns log lines between the data while a datanode is down.
+  `bench/datanode_failure.sh` sends the logs to stderr; `hdfs dfs -get` is not affected.
+
+## Three machines (`docker-compose.datanode3-remote.yml`): not run yet
+
+**Status: written but never run. Only the syntax of the compose files and of the script has been checked.** With two
+machines and replication 2, the blocks of a stopped machine have nowhere to go until it comes back. A third datanode
+gives the namenode a place to copy them to at once.
+
+The third machine can be on another network, joined over a VPN such as Tailscale:
+
+1. Every machine joins the same VPN with its own user. Sharing single machines between accounts is not enough: a shared
+   machine cannot open connections, and datanodes connect to the namenode and to each other.
+2. Each machine has its own `compose/.env`: the same three names, and the addresses under which that machine reaches the
+   others. The third machine uses the VPN addresses of the other two; the other two add `DN3_HOST` and `DN3_IP`.
+3. Ports to open: the ones of the two-machine setup, also for the VPN, and 9966, 9964 and 9967 on the third machine.
+   They are not 9866, 9864 and 9867 because the namenode sees all remote datanodes under one address (Docker rewrites
+   it) and tells them apart by the data port.
+4. Recreate the namenode side with the pilot, scale and multihost files, and `datanode2` with its own file, so that they
+   know the new name. The volumes stay. Then start the third datanode:
+
+```bash
+docker compose -f compose/docker-compose.datanode3-remote.yml up -d     # third machine
+docker exec namenode hdfs dfsadmin -report                              # expect 3 live datanodes
+VICTIM=datanode bash bench/datanode_failure.sh                          # namenode machine: stops its own datanode
+```
+
+The machines hold every block they receive, so check their disks first. Blocks that miss a copy are sent as soon as the
+new datanode joins; `NN_REPL_MULTIPLIER=50` in `compose/.env` speeds this up (HDFS copies few blocks per round, which is
+slow for many small files). HDFS has no authentication here: stop it after the test.
+
 ## Datanode failure test (`docker-compose.failtest.yml`, `bench/datanode_failure.sh`)
 
 The failtest file adds a spare `datanode3` to the scale stack. With two datanodes and replication 2, a stopped
@@ -143,3 +196,16 @@ $MS run --rm --service-ports spark-submit bench/cluster_smoke.py
 shuffle between executors. For a one-machine baseline with the same files, stop `spark-worker-b` on the other
 machine; for the scale overlay's two local workers, use the scale stack without the multihost files (the ports of
 `spark-worker2` would clash with `spark-worker`).
+
+### Test on two machines (30 Dec 2026)
+
+The two laptops of the HDFS test, one worker with 2 cores and 1800 MB on each, one run of each job:
+
+| Job | Result |
+|---|---|
+| `bench/cluster_smoke.py` | 2 executors, tasks on both machines (4 and 12); 20 M rows written to HDFS, read back and grouped in 13 s |
+| `batch/curated.py`, development days | 343 s; 219 tasks on the first machine, 460 on the second; no task or executor lost |
+
+`curated/tokens` of this run equals the one-machine run: the same 710,921 tokens and no difference in any of the other
+35 columns. The one-machine run took 352 s. This is one run each over Wi-Fi with 4 cores in total both times, so it says
+nothing about speed-up. A worker lost during a job has not been tested across machines.
