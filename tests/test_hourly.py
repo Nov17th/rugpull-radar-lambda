@@ -44,6 +44,11 @@ def make(seed=0, n=260):
                            len(trades)))
         if rnd.random() < 0.2:
             grads.append((mint, ts + rnd.choice([3, 600, 10 * H, 30 * H])))
+    for i, ts in enumerate(range(HANDOVER - 2 * H, ASOF, 240)):      # the stream is never silent for 5 minutes
+        creates.append((f"b{i}", f"cb{i % 9}", f"cb{i % 9}", f"B{i}", "B", "u", False, ts, ts * 3, i,
+                        cfg.SOL_VIRTUAL_RESERVE_0))
+        for o, real in ((0, 2.0), (3000, 0.001 if i % 2 else 2.0)):
+            trades.append((f"b{i}", f"w{i % 6}", ts + o, (ts + o) * 3, None, o, o == 0, 0.5, real, "f", len(trades)))
     return creates, trades, grads
 
 
@@ -88,13 +93,14 @@ class Hourly(unittest.TestCase):
     def rows(df):
         return {r.mint: r.asDict() for r in df.collect()}
 
-    def expected(self, asof):
-        """The same table from complete data cut at asof."""
-        s, (creates, trades, grads) = spark(), self.data
+    def expected(self, asof, data=None, gaps=GAPS):
+        """The same table from the full tables (data) cut at asof."""
+        s, (creates, trades, grads) = spark(), data or self.data
         cur = core.label_tokens(
             s.createDataFrame([c for c in creates if asof - 6 * D <= c[7] <= asof], CREATE_DDL),
             s.createDataFrame([g for g in grads if g[1] <= asof], "mint string, graduated_ts long"),
-            s.createDataFrame([t for t in trades if t[2] <= asof], TRADE_DDL), self.clean["gaps"], cover_end=asof)
+            s.createDataFrame([t for t in trades if t[2] <= asof], TRADE_DDL),
+            s.createDataFrame(gaps, GAP_DDL), cover_end=asof)
         return self.rows(features.token_history(cur.withColumnRenamed("token_name", "name"), asof))
 
     def test_equals_complete_data(self):
@@ -124,7 +130,8 @@ class Hourly(unittest.TestCase):
         end = HANDOVER - D
         clean = {**self.clean, "trades": self.clean["trades"].filter(f"ts < {end}")}
         x = hourly.combine(clean, self.stream, HANDOVER, ASOF)
-        holes = [(g.gap_start, g.gap_end) for g in x["gaps"].collect() if g.kind == "trade" and g.gap_end == HANDOVER]
+        holes = [(g.gap_start, g.gap_end) for g in x["gaps"].collect()
+                 if g.kind == "trade" and g.gap_start < HANDOVER <= g.gap_end]
         self.assertEqual(len(holes), 1)
         last = max(t[2] for t in self.data[1] if t[2] < end)
         self.assertEqual(holes[0][0], last)
@@ -141,6 +148,42 @@ class Hourly(unittest.TestCase):
             self.assertEqual([a for a, _ in finished_histories(spark(), d)], [300, 400, 900])
             self.assertEqual(sorted(os.listdir(f"{d}/curated/token_history")), ["asof=300", "asof=400", "asof=900"])
             self.assertEqual(hourly.remove_old(spark(), d, 400, 5), [])
+
+    def test_silence_in_the_stream(self):
+        """The collector was off for 40 minutes and pump.gaps may not know: same table as with the gap recorded."""
+        off, on = HANDOVER + 5 * H, HANDOVER + 5 * H + 40 * 60
+        left = lambda rows, ts: [r for r in rows if not off < r[ts] < on]
+        data = left(self.data[0], 7), left(self.data[1], 2), left(self.data[2], 1)
+        last = max(t[2] for t in data[1] if t[2] <= off)
+        first = min(t[2] for t in data[1] if t[2] >= on)
+        stream = self.stream.filter(f"topic = 'pump.gaps' OR NOT (ts > {off} AND ts < {on})")
+        cols = "topic", "partition", "offset", "from", "to", "kind"
+        record = spark().createDataFrame([("pump.gaps", 0, 10**7, last + 2.4, first - 1.7, None)],
+                                         "topic string, partition int, offset long, `from` double, `to` double, "
+                                         "kind string")
+        recorded = stream.unionByName(record.select(*cols), allowMissingColumns=True)
+        # A day after the restart; in the middle of the silence; just after the restart, --margin seconds back.
+        for asof in (ASOF, off + 20 * 60, first - 25):
+            want = self.expected(asof, data, GAPS + [("trade", last, min(first, asof), min(first, asof) - last)])
+            hit = [m for m, r in want.items() if last - H < r["created_ts"] <= last]
+            self.assertGreater(len(hit), 10)
+            self.assertFalse(any(want[m]["counted"] for m in hit))
+            for name, x in (("not recorded", stream), ("recorded", recorded)):
+                if x is recorded and asof < on:
+                    continue                                    # the record is sent only when the data resumes
+                with self.subTest(asof=asof - HANDOVER, pump_gaps=name):
+                    got = self.rows(hourly.recent_history(self.clean, x, HANDOVER, asof))
+                    self.assertEqual(got, want)
+        late = [r for r in want.values() if last - 2 * H < r["created_ts"] < last - H - 300 and r["mint"][0] == "b"]
+        self.assertTrue(late and all(r["counted"] for r in late))        # 40 min in hours 1-24 stay under the limit
+
+    def test_overlapping_gaps_count_once(self):
+        gaps = [("trade", 1000, 3000, 2000), ("trade", 1003, 2990, 1987), ("trade", 2900, 3400, 500),
+                ("trade", 3400, 3500, 700), ("trade", 3450, 3700, 250), ("trade", 9000, 9300, 300),
+                ("create", 1000, 3000, 2000), ("create", 1000, 3000, 2000)]
+        got = {tuple(r) for r in hourly.merge_trade_gaps(spark().createDataFrame(gaps, GAP_DDL)).collect()}
+        self.assertEqual(got, {("trade", 1000, 3500, 2500), ("trade", 3450, 3700, 250), ("trade", 9000, 9300, 300),
+                               ("create", 1000, 3000, 2000)})
 
 
 if __name__ == "__main__":

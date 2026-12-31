@@ -10,7 +10,9 @@ Two sources, one handover time T (default: the first trade of the stream):
 - from T on: raw/stream<RAW_RUN>, through the commit log of the file sink, so the open hour is included and files of an
   unfinished micro-batch are not. In a replay clean/ also holds the days after T; they are not read, or the table
   would know the future.
-Time without data between the two sources counts as a trade gap, so the tokens hit by it are excluded.
+Time without trades (5 min or more, docs/CONVENTIONS.md) between the two sources, inside the stream or before asof
+counts as a trade gap, so the tokens hit by it are excluded. It is read from the trades themselves, because pump.gaps
+misses the time between a stop and a restart of the collector.
 
 asof is the newest trade minus --margin seconds: a micro-batch may not have the last seconds of every partition yet.
 Events after asof are ignored. The result is a new folder token_history/asof=<asof>; the oldest ones are removed so
@@ -23,7 +25,7 @@ import argparse
 import os
 import time
 
-from pyspark.sql import DataFrame, SparkSession, functions as F
+from pyspark.sql import DataFrame, SparkSession, Window, functions as F
 
 from batch import core, features
 from batch.build_features import finished_histories
@@ -61,6 +63,30 @@ def stream_records(raw: DataFrame) -> DataFrame:
     return (raw.dropDuplicates(["topic", "partition", "offset"])
             .select("topic", "partition", "offset", F.from_json("json", RECORD).alias("r"))
             .select("topic", "partition", "offset", "r.*"))
+
+
+def silences(ts: DataFrame, ends: list[int]) -> DataFrame:
+    """Trade gaps between consecutive times of `ts` (one column) and `ends`, by the rule of docs/CONVENTIONS.md."""
+    known = ts.unionByName(ts.sparkSession.createDataFrame([(int(t),) for t in ends], "ts long")).distinct()
+    return (known.select(F.lag("ts").over(Window.orderBy("ts")).alias("gap_start"), F.col("ts").alias("gap_end"))
+            .withColumn("dur_s", F.col("gap_end") - F.col("gap_start"))
+            .filter(F.col("dur_s") >= cfg.GAP_TRADE_MIN_S)
+            .select(F.lit("trade").alias("kind"), *GAP_COLS[1:]))
+
+
+def merge_trade_gaps(gaps: DataFrame) -> DataFrame:
+    """The gaps with overlapping trade gaps joined into one: core.gap_minutes adds up the rows, and the same gap can be
+    in clean/, in pump.gaps and in silences() with ends a few seconds apart. Gaps too short to count are not joined."""
+    counts = (F.col("kind") == "trade") & (F.col("dur_s") >= cfg.GAP_TRADE_MIN_S)
+    in_order = Window.orderBy("gap_start", "gap_end")
+    before = F.max("gap_end").over(in_order.rowsBetween(Window.unboundedPreceding, -1))
+    merged = (gaps.filter(counts).withColumn("new", F.coalesce(F.col("gap_start") > before, F.lit(True)).cast("int"))
+              .withColumn("id", F.sum("new").over(in_order.rowsBetween(Window.unboundedPreceding, 0)))
+              .groupBy("id").agg(F.min("gap_start").alias("gap_start"), F.max("gap_end").alias("gap_end"),
+                                 F.max("dur_s").alias("dur_s"))
+              .select(F.lit("trade").alias("kind"), "gap_start", "gap_end",
+                      F.greatest("dur_s", F.col("gap_end") - F.col("gap_start")).alias("dur_s")))
+    return merged.unionByName(gaps.filter(~counts).dropDuplicates())
 
 
 def combine(clean: dict, stream: DataFrame, handover: int, asof: int) -> dict:
@@ -101,14 +127,12 @@ def combine(clean: dict, stream: DataFrame, handover: int, asof: int) -> dict:
                 F.greatest(F.floor("from"), F.lit(handover)).cast("long").alias("gap_start"),
                 F.ceil("to").cast("long").alias("gap_end"),
                 (F.ceil("to") - F.floor("from")).cast("long").alias("dur_s"))))
-    last = before(clean["trades"], "ts").agg(F.max("ts")).first()[0]
-    hole = (last if last is not None else start, handover)
-    if handover <= asof and hole[1] - hole[0] >= cfg.GAP_TRADE_MIN_S:
-        gaps = (gaps.filter(~((F.col("kind") == "trade") & (F.col("gap_end") > hole[0])
-                              & (F.col("gap_start") < hole[1])))
-                .unionByName(gaps.sparkSession.createDataFrame([("trade", *hole, hole[1] - hole[0])],
-                                                               "kind string, gap_start long, gap_end long, dur_s long")))
-    return dict(creates=creates, trades=trades, graduates=graduates, gaps=gaps.dropDuplicates())
+    if handover <= asof:
+        last = before(clean["trades"], "ts").agg(F.max("ts")).first()[0]
+        ends = [last if last is not None else start, asof]
+        gaps = gaps.unionByName(silences(trades.filter(F.col("ts") >= handover).select("ts"), ends))
+    gaps = merge_trade_gaps(gaps)
+    return dict(creates=creates, trades=trades, graduates=graduates, gaps=gaps)
 
 
 def recent_history(clean: dict, stream: DataFrame, handover: int, asof: int) -> DataFrame:
