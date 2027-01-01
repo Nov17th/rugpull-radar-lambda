@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import base64
 import binascii
+import glob
 import hashlib
 import json
 import os
@@ -240,11 +241,28 @@ def put_safe(sink, kind, rec, st):
         sink_error(st, kind, e)
 
 
-async def rpc_reader(urls, stop, sink, meta_q, st):
+def last_seen(out):
+    """seen_at of the last trade that an earlier run wrote under `out`, or None.
+
+    Only the end of the newest files is read. A line cut off when the earlier run was killed is skipped."""
+    for path in sorted(glob.glob(os.path.join(out, "trade", "*.jsonl")), reverse=True):
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - (1 << 16)))
+            lines = f.read().splitlines()
+        for line in reversed(lines):
+            try:
+                return float(json.loads(line)["seen_at"])
+            except (ValueError, KeyError, TypeError):
+                continue
+    return None
+
+
+async def rpc_reader(urls, stop, sink, meta_q, st, stopped_at=None):
+    """Read the stream until `stop`. stopped_at: when an earlier run last had data; the time since then is a gap too."""
     sub = {"jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
            "params": [{"mentions": [PUMP]}, {"commitment": "confirmed"}]}
     i, fails = 0, 0
-    last_data, gap_from, gap_rpc = None, None, None
+    last_data, gap_from, gap_rpc = None, stopped_at, None
     while time.time() < stop:
         url = urls[i % len(urls)]
         try:
@@ -262,9 +280,10 @@ async def rpc_reader(urls, stop, sink, meta_q, st):
                     if not v:
                         continue                   # subscription reply, not a notification
                     now = time.time()
-                    if gap_from is not None:       # first notification after a reconnect closes the gap
+                    if gap_from is not None:       # first notification after a reconnect or a restart closes the gap
                         put_safe(sink, "gaps", {"from": gap_from, "to": now, "rpc": gap_rpc}, st)
-                        st["gap_s"] += now - gap_from
+                        if last_data is not None:  # gap_s counts the gaps of this run only
+                            st["gap_s"] += now - gap_from
                         gap_from = None
                     last_data, fails = now, 0
                     st["tx"] += 1
@@ -296,7 +315,8 @@ async def rpc_reader(urls, stop, sink, meta_q, st):
     if gap_from is not None:                      # still disconnected when the run ended
         end = min(time.time(), stop)
         put_safe(sink, "gaps", {"from": gap_from, "to": end, "rpc": gap_rpc}, st)
-        st["gap_s"] += end - gap_from
+        if last_data is not None:
+            st["gap_s"] += end - gap_from
 
 
 async def meta_worker(stream_stop, deadline, sink, meta_q, st, session, check_image):
@@ -375,6 +395,10 @@ async def main():
                          "(0 = stop at once)")
     a = ap.parse_args()
     urls = a.rpc or [os.environ.get("SOLANA_RPC_WSS") or "wss://api.mainnet-beta.solana.com"]
+    stopped_at = last_seen(a.out)
+    if stopped_at is not None:
+        at = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(stopped_at))
+        print(f"an earlier run wrote to {a.out} until {at} UTC; the time since then is recorded as a gap", flush=True)
     producer = None
     if a.kafka:
         from aiokafka import AIOKafkaProducer
@@ -389,7 +413,7 @@ async def main():
     meta_q = asyncio.Queue()
     try:
         async with aiohttp.ClientSession() as session:
-            await asyncio.gather(rpc_reader(urls, stop, sink, meta_q, st),
+            await asyncio.gather(rpc_reader(urls, stop, sink, meta_q, st, stopped_at),
                                  meta_worker(stop, stop + a.meta_grace, sink, meta_q, st, session, a.check_image),
                                  reporter(stop, st, sink, a.report_every, a.meta_grace))
     finally:                                       # also runs on Ctrl+C

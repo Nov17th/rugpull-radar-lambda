@@ -12,7 +12,7 @@ Two sources, one handover time T (default: the first trade of the stream):
   would know the future.
 Time without trades (5 min or more, docs/CONVENTIONS.md) between the two sources, inside the stream or before asof
 counts as a trade gap, so the tokens hit by it are excluded. It is read from the trades themselves, because pump.gaps
-misses the time between a stop and a restart of the collector.
+can miss a stop: the collector knows about its earlier run only when it is restarted with the same --out folder.
 
 asof is the newest trade minus --margin seconds: a micro-batch may not have the last seconds of every partition yet.
 Events after asof are ignored. The result is a new folder token_history/asof=<asof>; the oldest ones are removed so

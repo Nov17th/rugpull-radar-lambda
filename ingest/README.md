@@ -16,7 +16,7 @@ Main options: `--rpc` (WebSocket URL, repeat to add fallbacks; default `$SOLANA_
 
 Press Ctrl+C at any time to stop: files are flushed and `summary.json` is written.
 
-Output: hourly JSONL files in `create/`, `trade/`, `complete/`, `meta/` and `gaps/`, plus `summary.json`. With `--kafka`, each kind also goes to its topic: `pump.create`, `pump.trade`, `pump.complete` (graduation), `pump.meta`, `pump.gaps` (disconnections). Messages are keyed by token address.
+Output: hourly JSONL files in `create/`, `trade/`, `complete/`, `meta/` and `gaps/`, plus `summary.json`. With `--kafka`, each kind also goes to its topic: `pump.create`, `pump.trade`, `pump.complete` (graduation), `pump.meta`, `pump.gaps` (time without data). Messages are keyed by token address.
 
 ## Records
 
@@ -28,7 +28,7 @@ Output: hourly JSONL files in `create/`, `trade/`, `complete/`, `meta/` and `gap
 | trade | `mint`, `user`, `is_buy`, `sol`, `token_amount`, `v_sol`, `v_tok`, `real_sol`, `real_tok`, `ts`, `quote_mint`, `quote_amount`, `real_quote`, `sig`, `slot`, `seen_at` |
 | complete | `mint`, `user`, `bonding_curve`, `ts`, `quote_mint`, `sig`, `slot`, `seen_at` |
 | meta | `mint`, `uri`, `ok`, `meta` (the JSON document), `attempt`, `via`, `delay_s`, `fetched_at`; `image_ok` with `--check-image`; `errors` when every attempt failed |
-| gaps | `from`, `to` (Unix seconds), `rpc` |
+| gaps | `from`, `to` (Unix seconds), `rpc` (null for the time between two runs) |
 
 `user` and `creator` of a create differ when a token is launched for another wallet.
 
@@ -42,9 +42,11 @@ Metadata is fetched when a token is first seen and retried after 1, 5 and 30 min
 
 The collector reconnects on its own. A gap runs from the last notification before a disconnect to the first one after reconnecting, or to the end of the run. Events in a gap are lost: the RPC subscription does not replay them.
 
+The time between two runs is a gap too. At the start the collector reads the last trade of the earlier run from the files under `--out`, and sends the gap with the first notification. Keep the same `--out` folder when you restart it: with a new folder it does not know about the earlier run.
+
 Each record is written to its file first. Kafka is fed from a queue by a separate task, so a slow or stopped broker holds up neither the stream nor the files. At the end of a run the collector waits at most 30 s for the queue and 10 s for the producer to stop.
 
-`summary.json` counts transactions, events per kind, reconnects, total gap seconds (`gap_s`), truncated transaction logs (`log_truncated`), parse errors (`parse_err`) and records that did not reach Kafka (`sink_err`).
+`summary.json` counts transactions, events per kind, reconnects, total gap seconds of this run (`gap_s`), truncated transaction logs (`log_truncated`), parse errors (`parse_err`) and records that did not reach Kafka (`sink_err`).
 
 Only events written by the Pump.fun program itself are kept. Other programs called in the same transaction can write events with the same names but other fields.
 
