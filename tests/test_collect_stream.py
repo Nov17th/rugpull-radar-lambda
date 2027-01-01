@@ -9,7 +9,6 @@ import json
 import struct
 import sys
 import tempfile
-import time
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -57,10 +56,10 @@ class CollectStream(unittest.TestCase):
 
 
 class FakeSocket:
-    """A WebSocket that gives `messages` notifications and then drops the connection."""
+    """A WebSocket that gives one notification per second of the fake clock, `messages` in all, and then drops."""
 
-    def __init__(self, messages):
-        self.left = messages
+    def __init__(self, clock, messages):
+        self.clock, self.left = clock, messages
 
     async def __aenter__(self):
         return self
@@ -75,38 +74,38 @@ class FakeSocket:
         if self.left == 0:
             raise ConnectionError("dropped")
         self.left -= 1
+        self.clock[0] += 1
         return json.dumps({"params": {"result": {"context": {"slot": 1}, "value": {"err": None, "logs": []}}}})
 
 
 @unittest.skipIf(cs is None, "aiohttp or websockets is not installed")
 class GapBetweenRuns(unittest.TestCase):
     def run_reader(self, messages, stopped_at):
-        """Gap records and gap_s of a short run that connects once."""
-        records, st, t0 = [], Counter(), time.time()
-        sink = mock.Mock(put=lambda kind, rec: records.append((kind, rec)))
-        sockets = iter([FakeSocket(messages)])
-        with mock.patch.object(cs.websockets, "connect", lambda *a, **k: next(sockets)), mock.patch("builtins.print"):
-            asyncio.run(cs.rpc_reader(["wss://x"], t0 + 0.3, sink, asyncio.Queue(), st, stopped_at))
-        self.assertEqual({kind for kind, _ in records} - {"gaps"}, set())
-        return [rec for _, rec in records], st["gap_s"], t0
+        """Gap records and gap_s of a run from 5000 to 5010 s on a fake clock. The connection drops after `messages`
+        notifications and does not come back."""
+        clock, records, st = [5000], [], Counter()
+
+        async def sleep(seconds):
+            clock[0] += seconds
+
+        connect = mock.Mock(side_effect=[FakeSocket(clock, messages)] + [ConnectionError("down")] * 20)
+        sink = mock.Mock(put=lambda kind, rec: records.append((kind, rec["from"], rec["to"], rec["rpc"])))
+        with mock.patch.object(cs, "time", mock.Mock(time=lambda: clock[0])), \
+                mock.patch.object(cs.asyncio, "sleep", sleep), \
+                mock.patch.object(cs.websockets, "connect", connect), mock.patch("builtins.print"):
+            asyncio.run(cs.rpc_reader(["wss://x"], 5010, sink, asyncio.Queue(), st, stopped_at))
+        return records, st["gap_s"]
 
     def test_time_since_the_earlier_run_is_a_gap(self):
-        gaps, gap_s, t0 = self.run_reader(3, stopped_at=1000.0)
-        self.assertEqual(len(gaps), 2)                   # the restart, and the connection dropped before the end
-        self.assertEqual((gaps[0]["from"], gaps[0]["rpc"]), (1000.0, None))
-        self.assertTrue(t0 <= gaps[0]["to"] <= gaps[1]["from"] < gaps[1]["to"] <= t0 + 0.3)
-        self.assertAlmostEqual(gap_s, gaps[1]["to"] - gaps[1]["from"])       # without the time between the runs
+        gaps, gap_s = self.run_reader(3, stopped_at=1000)
+        self.assertEqual(gaps, [("gaps", 1000, 5001, None), ("gaps", 5003, 5010, "wss://x")])
+        self.assertEqual(gap_s, 7)                       # without the time between the runs
 
     def test_first_run_has_no_earlier_gap(self):
-        gaps, _, t0 = self.run_reader(3, stopped_at=None)
-        self.assertEqual(len(gaps), 1)
-        self.assertGreaterEqual(gaps[0]["from"], t0)
+        self.assertEqual(self.run_reader(3, stopped_at=None), ([("gaps", 5003, 5010, "wss://x")], 7))
 
     def test_no_data_after_the_restart(self):
-        gaps, gap_s, t0 = self.run_reader(0, stopped_at=1000.0)
-        self.assertEqual([g["from"] for g in gaps], [1000.0])
-        self.assertAlmostEqual(gaps[0]["to"], t0 + 0.3)
-        self.assertEqual(gap_s, 0)
+        self.assertEqual(self.run_reader(0, stopped_at=1000), ([("gaps", 1000, 5010, None)], 0))
 
     def test_last_seen(self):
         with tempfile.TemporaryDirectory() as d:
