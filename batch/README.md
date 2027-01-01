@@ -65,7 +65,8 @@ created since `asof_ts` have to be passed along with the new ones, because the t
 `batch/hourly.py` keeps the table up to date: every hour it labels the tokens of the last 6 days again, from `clean/`
 before the stream started and from `raw/stream` after, and writes a new `asof` folder. `batch/hourly.sh` runs it in a
 loop (`EVERY=3600`). In a replay the reader passes the event time, `read_history(spark, until=<event time>)`, so it
-never opens a table built with later days.
+never opens a table built with later days. Five minutes or more without a trade in the stream count as a trade gap,
+also when `pump.gaps` does not list them, as after a restart of the collector.
 
 `batch/compare_features.py` compares every column with the graph repo's tables, for tokens created from 15 Aug on.
 
